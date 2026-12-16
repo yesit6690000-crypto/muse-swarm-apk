@@ -189,7 +189,7 @@ fun SwarmGridTab(onOpenProfile: (String) -> Unit) {
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column {
-                Text("MuseSwarm v6 · 1+30 (60B)", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                Text("MuseSwarm v7 · 1+30 (60B)", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
                 Text(
                     text = "Ready: $readyWorkersCount/30  ·  Done: $doneWorkersCount/$readyWorkersCount",
                     color = if (readyWorkersCount > 0) Color(0xFF34D399) else Color(0xFFFBBF24),

@@ -1,8 +1,8 @@
 package com.museswarm.app
 
 /**
- * Internal Neural Bus & API-like Protocol Router for 1+30 MuseSwarm.
- * Coordinates structured handoffs between MAIN_30B and W01..W30 without external paid APIs.
+ * Internal Neural Bus & API-like Protocol Router for 1+30 MuseSwarm (v7).
+ * Eliminates prompt self-matching, auto-resolves clarification cards, and validates real outputs.
  */
 object SwarmBus {
 
@@ -14,14 +14,12 @@ object SwarmBus {
 
         return """
             [SWARM_ORCHESTRATOR_REQUEST]
-            You are MAIN_30B, the master planner of a ${readyWorkerIds.size}-worker team ($workerList).
-            Break down the user goal into ${readyWorkerIds.size} independent, concrete, non-overlapping sub-tasks.
-            ${filesLine}Rules:
-            1. Output one line per worker using the exact tag format:
-               [TASK W01] concrete action for W01 [/TASK]
-            2. Replace W01 with each worker ID from: $workerList.
-            3. Every task must be self-contained so the worker can complete it immediately on its own.
-            4. Do NOT output placeholders or angle-bracket templates.
+            You are MAIN_30B, the master planner for ${readyWorkerIds.size} independent Muse accounts ($workerList).
+            Split the user goal into ${readyWorkerIds.size} concrete, completely self-contained sub-tasks so each worker can finish its part without asking questions or waiting on anyone else.
+            ${filesLine}Strict Output Format:
+            For each worker ID in ($workerList), output one block starting with @@@ID and ending with @@@END (replace ID with the actual worker ID).
+            Do NOT write any placeholder text or example tags.
+            Do NOT ask clarifying questions.
 
             User Goal: $userGoal
         """.trimIndent()
@@ -36,18 +34,23 @@ object SwarmBus {
         val cleanReply = assistantReply.trim()
 
         for ((idx, id) in workerIds.withIndex()) {
-            // 1. Try strict [TASK W01] ... [/TASK] tag
-            val tagRegex = Regex("""\[TASK\s+$id\]\s*(.*?)\s*\[/TASK\]""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
-            val tagMatch = tagRegex.find(cleanReply)?.groupValues?.getOrNull(1)?.trim()
+            // 1. Prefer @@@W01 ... @@@END (take the LAST match to ignore any earlier text)
+            val atRegex = Regex("""@@@$id\b[:\s]*(.*?)\s*@@@END""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+            val atMatch = atRegex.findAll(cleanReply).lastOrNull()?.groupValues?.getOrNull(1)?.trim()
 
-            // 2. Fallback to line starting with W01: or [TASK W01]
+            // 2. Fallback to [TASK W01] ... [/TASK] (take LAST match)
+            val tagMatch = if (atMatch.isNullOrBlank()) {
+                val tagRegex = Regex("""\[TASK\s+$id\]\s*(.*?)\s*\[/TASK\]""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+                tagRegex.findAll(cleanReply).lastOrNull()?.groupValues?.getOrNull(1)?.trim()
+            } else atMatch
+
+            // 3. Fallback to line starting with W01: (take LAST match)
             val lineMatch = if (tagMatch.isNullOrBlank()) {
                 cleanReply.lines()
                     .map { it.trim() }
-                    .firstOrNull { line ->
+                    .lastOrNull { line ->
                         line.startsWith("$id:", ignoreCase = true) ||
-                            line.startsWith("[$id]", ignoreCase = true) ||
-                            line.startsWith("[TASK $id]", ignoreCase = true)
+                            line.startsWith("[$id]", ignoreCase = true)
                     }
                     ?.substringAfter(":", "")
                     ?.ifBlank { null }
@@ -55,16 +58,19 @@ object SwarmBus {
             } else tagMatch
 
             val candidate = lineMatch?.trim().orEmpty()
-            val isPlaceholder = candidate.contains("<instruction>", ignoreCase = true) ||
-                candidate.contains("<specific", ignoreCase = true) ||
-                candidate.startsWith("<") && candidate.endsWith(">") ||
-                candidate.length < 18
+            val lower = candidate.lowercase()
+            val isBad = candidate.length < 18 ||
+                lower.contains("<instruction>") ||
+                lower.contains("<specific") ||
+                lower.contains("concrete action for") ||
+                lower.contains("replace id with") ||
+                (candidate.startsWith("<") && candidate.endsWith(">"))
 
-            result[id] = if (!isPlaceholder) {
+            result[id] = if (!isBad) {
                 candidate
             } else {
-                "Execute independent part ${idx + 1} of ${workerIds.size} for the master goal: \"$userGoal\". " +
-                    "Produce your complete, verified findings and content directly in your response."
+                "Execute independent part ${idx + 1} of ${workerIds.size} for: \"$userGoal\". " +
+                    "Make your own best autonomous choices and deliver the complete content directly."
             }
         }
         return result
@@ -84,8 +90,9 @@ object SwarmBus {
 
             Execution Rules:
             - Complete your assigned sub-task directly and thoroughly right now.
-            - Do NOT wait for other workers or ask what to do.
-            - Put your full output, data, or file/download links in your reply.
+            - NEVER ask clarifying questions, NEVER present option cards, and NEVER ask for permission—choose the best option automatically and execute immediately.
+            - Do NOT wait for other workers.
+            - Put your full output, data, or file/download links directly in your reply.
             - End your completed reply with: [DONE_$workerId]
         """.trimIndent()
     }
@@ -97,7 +104,7 @@ object SwarmBus {
         val sb = StringBuilder()
         sb.appendLine("[SWARM_BUS_FINAL_SYNTHESIS]")
         sb.appendLine("All ${workerOutputs.size} workers have completed their assigned sub-tasks and their verified outputs are attached below.")
-        sb.appendLine("IMPORTANT: Do NOT wait for any workers, do NOT ask workers to finish, and do NOT say outputs are missing.")
+        sb.appendLine("IMPORTANT: Do NOT wait for any workers, do NOT ask clarifying questions, and do NOT say outputs are missing.")
         sb.appendLine("Synthesize ALL verified worker outputs below into the complete final deliverable for the user goal: \"$userGoal\".")
         sb.appendLine()
         for ((id, text) in workerOutputs) {
@@ -109,12 +116,21 @@ object SwarmBus {
         return sb.toString()
     }
 
+    fun isClarificationQuestion(text: String): Boolean {
+        val lower = text.lowercase()
+        return lower.contains("which cut would you like") ||
+            lower.contains("just need to know how you'd like") ||
+            lower.contains("what would you like me to do") ||
+            lower.contains("instruction came through empty") ||
+            lower.contains("which option would you prefer") ||
+            lower.contains("tell me specific subreddits") ||
+            lower.contains("how would you like to proceed")
+    }
+
     fun isValidWorkerOutput(text: String): Boolean {
         val t = text.trim()
-        if (t.length < 40) return false
-        val lower = t.lowercase()
-        if (lower.contains("instruction came through empty")) return false
-        if (lower.contains("what would you like me to do")) return false
+        if (t.length < 50) return false
+        if (isClarificationQuestion(t)) return false
         return true
     }
 }
