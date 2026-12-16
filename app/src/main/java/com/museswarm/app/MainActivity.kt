@@ -205,15 +205,25 @@ fun SwarmGridTab(onOpenProfile: (String) -> Unit) {
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
-                        Text("MuseSwarm v11 · WarmPool Hybrid", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            "MuseSwarm v12 · SharedPool + FileBridge",
+                            color = Color.White,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                         Text(
                             text = "Ready: $readyWorkersCount/30  ·  Done: $doneWorkersCount/$readyWorkersCount  ·  Files: ${links.size}",
                             color = if (readyWorkersCount > 0) Color(0xFF34D399) else Color(0xFFFBBF24),
-                            fontSize = 11.sp
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                     if (overallPct > 0) {
+                        Spacer(Modifier.width(8.dp))
                         Surface(
                             color = if (overallPct == 100) Color(0xFF065F46) else Color(0xFF1E40AF),
                             shape = RoundedCornerShape(10.dp)
@@ -223,6 +233,8 @@ fun SwarmGridTab(onOpenProfile: (String) -> Unit) {
                                 color = Color.White,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 13.sp,
+                                softWrap = false,
+                                maxLines = 1,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                             )
                         }
@@ -723,10 +735,17 @@ private fun startServiceAction(
 @Composable
 fun ProfileBrowserScreen(profileId: String, onClose: () -> Unit) {
     val context = LocalContext.current
-    var urlInput by remember { mutableStateOf("https://muse.ai") }
-    var isLoading by remember { mutableStateOf(true) }
+    val existingWarm = remember(profileId) { MuseWebViewPool.getExisting(profileId) }
+    var urlInput by remember { mutableStateOf(existingWarm?.url?.takeIf { it.isNotBlank() } ?: "https://muse.ai") }
+    var isLoading by remember { mutableStateOf(existingWarm?.url.isNullOrBlank()) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
-    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var webViewRef by remember { mutableStateOf<WebView?>(existingWarm) }
+
+    DisposableEffect(profileId) {
+        onDispose {
+            webViewRef?.let { MuseWebViewPool.detachFromParent(it) }
+        }
+    }
     var fileUploadCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
 
     val webFileChooser = rememberLauncherForActivityResult(
@@ -833,8 +852,8 @@ fun ProfileBrowserScreen(profileId: String, onClose: () -> Unit) {
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 factory = { ctx ->
-                    WebView(ctx).apply {
-                        WebViewConfigurator.configureForMuse(this, profileId)
+                    MuseWebViewPool.getOrCreate(ctx.applicationContext, profileId).apply {
+                        MuseWebViewPool.detachFromParent(this)
                         webChromeClient = object : WebChromeClient() {
                             override fun onShowFileChooser(
                                 webView: WebView?,
@@ -903,7 +922,12 @@ fun ProfileBrowserScreen(profileId: String, onClose: () -> Unit) {
                             }
                         }
                         webViewRef = this
-                        loadUrl(urlInput)
+                        if (this.url.isNullOrBlank()) {
+                            loadUrl(urlInput)
+                        } else {
+                            isLoading = false
+                            urlInput = this.url!!
+                        }
                     }
                 }
             )

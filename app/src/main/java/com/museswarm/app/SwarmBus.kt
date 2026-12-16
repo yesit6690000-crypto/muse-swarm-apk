@@ -1,9 +1,9 @@
 package com.museswarm.app
 
 /**
- * Internal Neural Bus v10 (Real File Bridge):
- * - Forbids MAIN_30B from spawning internal subagents during planning or synthesis.
- * - Attaches real downloaded/materialized files from W01..W30 directly into MAIN_30B's <input type="file">.
+ * Internal Neural Bus v12:
+ * - Rejects "Still sending" / prompt-echo states from being marked DONE.
+ * - Attaches real downloaded/materialized files from W01..W30 directly to MAIN_30B.
  */
 object SwarmBus {
 
@@ -134,7 +134,10 @@ object SwarmBus {
 
     fun isValidWorkerOutput(text: String): Boolean {
         val t = text.trim()
-        if (t.length < 50) return false
+        if (t.length < 35) return false
+        val lower = t.lowercase()
+        if (lower.endsWith("still sending") || lower.endsWith("still sending\nmessage")) return false
+        if (lower == "message" || lower == "dispatched to muse cloud.") return false
         if (isClarificationQuestion(t)) return false
         return true
     }
