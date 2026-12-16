@@ -16,6 +16,7 @@ import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.webkit.WebViewFeature
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -45,155 +46,316 @@ class SwarmForegroundService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
+        val action = intent?.action
+        if (action == ACTION_STOP) {
             activeJob?.cancel()
             SwarmState.setRunning(false)
             SwarmState.banner("Swarm stopped by user.")
-            SwarmState.addLog("SYSTEM", "STOPPED", "Execution halted by user.")
+            SwarmState.addLog("SYSTEM", "STOPPED", "Execution halted cleanly.")
             stopSelf()
             return START_NOT_STICKY
         }
 
         val prompt = intent?.getStringExtra(EXTRA_PROMPT) ?: "Run your task"
         val targetIds = intent?.getStringArrayListExtra(EXTRA_IDS) ?: arrayListOf()
-        val targetUrl = intent?.getStringExtra(EXTRA_URL) ?: "https://muse.ai"
         val relayUrl = SwarmState.hybridRelayUrl.value
 
-        startForeground(NOTIF_ID, buildNotification("Starting ${targetIds.size} Muse agents..."))
+        startForeground(NOTIF_ID, buildNotification("MuseSwarm v5 running..."))
         acquireWakeLock()
 
         activeJob?.cancel()
         activeJob = scope.launch {
-            if (relayUrl.isNotBlank()) {
-                runHybridCloudRelay(relayUrl, prompt, targetIds)
-            } else {
-                runSequentialLocalPool(prompt, targetIds, targetUrl)
+            try {
+                when (action) {
+                    ACTION_COLLECT_TO_MAIN -> runCollectToMain(targetIds, prompt)
+                    else -> {
+                        if (relayUrl.isNotBlank()) {
+                            runHybridCloudRelay(relayUrl, prompt, targetIds)
+                        } else {
+                            runOrchestratedSwarm(prompt, targetIds)
+                        }
+                    }
+                }
+            } catch (_: CancellationException) {
+                // Clean user cancellation
+            } finally {
+                SwarmState.setRunning(false)
+                releaseWakeLock()
+                stopSelf()
             }
-            releaseWakeLock()
-            stopSelf()
         }
         return START_NOT_STICKY
     }
 
-    private suspend fun runHybridCloudRelay(relayUrl: String, prompt: String, targetIds: List<String>) {
-        SwarmState.setRunning(true)
-        SwarmState.resetBatch(targetIds)
-        SwarmState.addLog("CLOUD", "HYBRID", "Dispatching ${targetIds.size} agents via Cloud Relay: $relayUrl")
-
-        withContext(Dispatchers.IO) {
-            try {
-                val conn = (URL(relayUrl).openConnection() as HttpURLConnection).apply {
-                    requestMethod = "POST"
-                    setRequestProperty("Content-Type", "application/json")
-                    connectTimeout = 15000
-                    readTimeout = 60000
-                    doOutput = true
-                }
-                val payload = JSONObject().apply {
-                    put("command", prompt)
-                    put("agents", JSONArray(targetIds))
-                }.toString()
-                conn.outputStream.use { it.write(payload.toByteArray()) }
-                val code = conn.responseCode
-                val body = (if (code in 200..299) conn.inputStream else conn.errorStream)
-                    ?.bufferedReader()?.readText() ?: ""
-                if (code in 200..299) {
-                    targetIds.forEach { SwarmState.updateStatus(it, AgentStatus.RUNNING_IN_CLOUD, body.take(240)) }
-                    SwarmState.addLog("CLOUD", "OK", "Relay accepted batch ($code): ${body.take(180)}")
-                    SwarmState.banner("Hybrid Cloud Relay dispatched ${targetIds.size} agents!")
-                } else {
-                    SwarmState.addLog("CLOUD", "ERR $code", body.take(200), isError = true)
-                    SwarmState.banner("Cloud Relay error $code. Check Live Pipeline tab.")
-                }
-            } catch (e: Exception) {
-                SwarmState.addLog("CLOUD", "EXCEPTION", e.message ?: "Network error", isError = true)
-                SwarmState.banner("Cloud Relay failed: ${e.message}")
-            }
-        }
-        SwarmState.setRunning(false)
-    }
-
-    private suspend fun runSequentialLocalPool(prompt: String, targetIds: List<String>, targetUrl: String) {
+    private suspend fun runOrchestratedSwarm(userGoal: String, readyWorkerIds: List<String>) {
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
             SwarmState.banner("Update Android System WebView to enable MULTI_PROFILE.")
-            SwarmState.addLog("SYSTEM", "ERROR", "MULTI_PROFILE unsupported on this WebView.", isError = true)
-            SwarmState.setRunning(false)
+            return
+        }
+        if (readyWorkerIds.isEmpty()) {
+            SwarmState.banner("No logged-in workers! Tap W01, W02... to sign in first.")
+            SwarmState.addLog("SYSTEM", "NO_WORKERS", "0 logged-in workers found. Sign in to at least 1 worker.", isError = true)
             return
         }
 
-        val encodedAttachments = encodeAttachmentsForJs()
         SwarmState.setRunning(true)
-        SwarmState.resetBatch(targetIds)
+        SwarmState.resetBatch(readyWorkerIds)
 
-        for ((idx, profileId) in targetIds.withIndex()) {
-            SwarmState.banner("[${idx + 1}/${targetIds.size}] Dispatching $profileId...")
-            updateNotif("Dispatching $profileId (${idx + 1}/${targetIds.size})")
-            dispatchSingleProfile(profileId, prompt, targetUrl, encodedAttachments)
-            delay(2500L)
+        // PHASE 1: MAIN_30B splits the command into N distinct sub-tasks
+        SwarmState.updateStatus("MAIN_30B", AgentStatus.PLANNING, progress = 15, shortNotice = "Loading Muse...")
+        SwarmState.banner("Phase 1: MAIN_30B splitting task for ${readyWorkerIds.size} workers...")
+        updateNotif("MAIN_30B splitting task...")
+
+        val workerListStr = readyWorkerIds.joinToString(", ")
+        val plannerPrompt = """
+            You are MAIN_30B, the Supreme Orchestrator.
+            Split this user goal into ${readyWorkerIds.size} distinct, non-overlapping sub-tasks—one for each worker ($workerListStr).
+            Output ONLY lines in this exact format:
+            TASK_ID: <specific instruction for that worker>
+            Example:
+            ${readyWorkerIds.first()}: <instruction>
+            User Goal: $userGoal
+        """.trimIndent()
+
+        SwarmState.updateStatus("MAIN_30B", AgentStatus.PLANNING, progress = 40, shortNotice = "Splitting tasks...")
+        val planResponse = sendAndWaitForReply("MAIN_30B", plannerPrompt, "[]", waitReplyMs = 22000L)
+        if (planResponse == null) {
+            SwarmState.updateStatus("MAIN_30B", AgentStatus.NEEDS_LOGIN, "Sign in to MAIN_30B first", progress = 0, shortNotice = "Sign in")
+            SwarmState.banner("Sign in to MAIN_30B first, then retry.")
+            return
+        }
+        SwarmState.updateStatus("MAIN_30B", AgentStatus.RUNNING_IN_CLOUD, planResponse, progress = 65, shortNotice = "Plan ready ✓")
+        SwarmState.addLog("MAIN_30B", "PLAN_READY", "Split plan received (${planResponse.length} chars).")
+
+        val taskMap = parseSplitPlan(planResponse, readyWorkerIds, userGoal)
+        val encodedAttachments = encodeAttachmentsForJs()
+
+        // PHASE 2: Dispatch each worker's UNIQUE sub-task
+        val activeWorkers = mutableListOf<String>()
+        for ((idx, workerId) in readyWorkerIds.withIndex()) {
+            val subTask = taskMap[workerId] ?: "Execute part ${idx + 1}/${readyWorkerIds.size} of: $userGoal"
+            SwarmState.banner("Phase 2 [${idx + 1}/${readyWorkerIds.size}]: Sending unique task to $workerId...")
+            updateNotif("Dispatching $workerId (${idx + 1}/${readyWorkerIds.size})")
+            val ok = dispatchWorkerTask(workerId, subTask, encodedAttachments)
+            if (ok) activeWorkers.add(workerId)
+            delay(2000L)
         }
 
-        SwarmState.setRunning(false)
-        SwarmState.banner("Completed dispatch for ${targetIds.size} agents. Check Live Pipeline tab.")
+        if (activeWorkers.isEmpty()) {
+            SwarmState.banner("No active workers succeeded. Check login tiles.")
+            return
+        }
+
+        // PHASE 2.5: Live Cloud Progress Monitor (updates % + short notice + ✓ automatically)
+        monitorWorkersProgress(activeWorkers)
+
+        // PHASE 3: Auto-collect all finished worker outputs back into MAIN_30B
+        runCollectToMain(activeWorkers, userGoal)
     }
 
-    private suspend fun encodeAttachmentsForJs(): String = withContext(Dispatchers.IO) {
-        val items = SwarmState.attachments.value
-        if (items.isEmpty()) return@withContext "[]"
-        val arr = JSONArray()
-        for (item in items) {
-            try {
-                val bytes = contentResolver.openInputStream(item.uri)?.use { it.readBytes() } ?: continue
-                if (bytes.size > 4 * 1024 * 1024) {
-                    SwarmState.addLog("FILE", "SKIP", "${item.displayName} > 4MB skipped", isError = true)
-                    continue
+    private suspend fun monitorWorkersProgress(workerIds: List<String>) {
+        val pending = workerIds.toMutableSet()
+        val progressMap = workerIds.associateWith { 65 }.toMutableMap()
+        val maxRounds = 10
+
+        for (round in 1..maxRounds) {
+            if (pending.isEmpty()) break
+            SwarmState.banner("Monitoring ${pending.size} active workers (round $round/$maxRounds)...")
+            updateNotif("Monitoring ${pending.size} workers...")
+            delay(10000L)
+
+            val snapshotList = pending.toList()
+            for (workerId in snapshotList) {
+                val status = checkWorkerCloudStatus(workerId)
+                if (status.isDone) {
+                    pending.remove(workerId)
+                    SwarmState.updateStatus(
+                        workerId,
+                        AgentStatus.DONE,
+                        outputPreview = status.preview,
+                        progress = 100,
+                        shortNotice = "Done ✓"
+                    )
+                    SwarmState.addLog(workerId, "DONE 100%", status.notice)
+                } else {
+                    val nextPct = ((progressMap[workerId] ?: 65) + 4).coerceAtMost(94)
+                    progressMap[workerId] = nextPct
+                    SwarmState.updateStatus(
+                        workerId,
+                        AgentStatus.RUNNING_IN_CLOUD,
+                        outputPreview = status.preview,
+                        progress = nextPct,
+                        shortNotice = status.notice
+                    )
                 }
-                val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
-                arr.put(JSONObject().apply {
-                    put("name", item.displayName)
-                    put("mime", item.mimeType)
-                    put("b64", b64)
-                })
-            } catch (e: Exception) {
-                SwarmState.addLog("FILE", "ERR", "${item.displayName}: ${e.message}", isError = true)
+                delay(800L)
             }
         }
-        arr.toString()
     }
 
-    private suspend fun dispatchSingleProfile(
+    private data class CloudPollResult(
+        val isDone: Boolean,
+        val notice: String,
+        val preview: String
+    )
+
+    private suspend fun checkWorkerCloudStatus(profileId: String): CloudPollResult {
+        val webView = WebView(applicationContext)
+        return try {
+            WebViewConfigurator.configureForMuse(webView, profileId)
+            val loaded = loadUrlAndWait(webView, "https://muse.ai")
+            if (!loaded) return CloudPollResult(false, "Reconnecting...", "")
+            delay(3500L)
+
+            val raw = evalJs(
+                webView,
+                """
+                (function() {
+                    const text = document.body ? document.body.innerText : '';
+                    const lower = text.toLowerCase();
+                    const stopBtn = !!document.querySelector('button[aria-label*="Stop"], button[aria-label*="stop"]');
+                    const workingWords = ['working', 'creating', 'collecting', 'generating', 'thinking', 'searching', 'building'];
+                    let activeHint = '';
+                    for (const line of text.split('\n')) {
+                        const l = line.trim();
+                        if (l.length >= 4 && l.length <= 42) {
+                            const ll = l.toLowerCase();
+                            if (workingWords.some(w => ll.includes(w))) {
+                                activeHint = l;
+                            }
+                        }
+                    }
+                    const links = Array.from(document.querySelectorAll('a[href]'))
+                        .map(a => a.href)
+                        .filter(h => h.includes('download') || h.includes('blob') || h.includes('asset') || h.includes('file'));
+                    const isWorking = stopBtn || (activeHint !== '' && links.length === 0 && !lower.includes('ready') && !lower.includes('here is'));
+                    const tail = text.slice(-1000) + (links.length ? '\nLinks: ' + links.slice(-3).join(', ') : '');
+                    return JSON.stringify({
+                        working: isWorking,
+                        hint: activeHint || (links.length ? 'File ready ✓' : 'Processing...'),
+                        preview: tail
+                    });
+                })();
+                """.trimIndent()
+            )
+            val clean = unquoteJsString(raw)
+            val obj = JSONObject(clean)
+            val working = obj.optBoolean("working", true)
+            val hint = obj.optString("hint", "Working...")
+            val preview = obj.optString("preview", "")
+            val hasSubstantialOutput = preview.length > 180
+            val done = !working && hasSubstantialOutput
+            CloudPollResult(
+                isDone = done,
+                notice = if (done) "Done ✓" else hint.take(28),
+                preview = preview
+            )
+        } catch (_: Exception) {
+            CloudPollResult(false, "Cloud active...", "")
+        } finally {
+            withContext(Dispatchers.Main) {
+                webView.stopLoading()
+                webView.destroy()
+            }
+        }
+    }
+
+    private fun parseSplitPlan(planText: String, workerIds: List<String>, fallbackGoal: String): Map<String, String> {
+        val result = mutableMapOf<String, String>()
+        val lines = planText.lines().map { it.trim() }.filter { it.isNotBlank() }
+        for (id in workerIds) {
+            val match = lines.firstOrNull {
+                it.startsWith("$id:", ignoreCase = true) || it.startsWith("TASK_$id:", ignoreCase = true)
+            }
+            if (match != null) {
+                result[id] = match.substringAfter(":").trim()
+            }
+        }
+        if (result.size < workerIds.size) {
+            workerIds.forEachIndexed { idx, id ->
+                if (!result.containsKey(id)) {
+                    result[id] = "Focus ONLY on section ${idx + 1} of ${workerIds.size} for: $fallbackGoal. Return a complete, concise result."
+                }
+            }
+        }
+        return result
+    }
+
+    private suspend fun runCollectToMain(workerIds: List<String>, originalGoal: String) {
+        if (workerIds.isEmpty()) {
+            SwarmState.banner("No active workers to collect from.")
+            return
+        }
+        SwarmState.setRunning(true)
+        SwarmState.updateStatus("MAIN_30B", AgentStatus.PLANNING, progress = 75, shortNotice = "Collecting...")
+        val collected = StringBuilder()
+        collected.append("All workers finished. Synthesize these outputs and deliverables into the final master result for: $originalGoal\n\n")
+
+        for ((idx, workerId) in workerIds.withIndex()) {
+            SwarmState.banner("Collecting [${idx + 1}/${workerIds.size}] from $workerId -> MAIN_30B...")
+            updateNotif("Collecting $workerId...")
+            SwarmState.updateStatus(workerId, AgentStatus.RUNNING_IN_CLOUD, progress = 96, shortNotice = "Sending...")
+            val output = scrapeLatestOutput(workerId)
+            if (output.isNotBlank()) {
+                SwarmState.updateStatus(workerId, AgentStatus.COLLECTED, output, progress = 100, shortNotice = "Collected ✓")
+                SwarmState.addLog(workerId, "COLLECTED ✓", output.take(180))
+                collected.append("=== $workerId ===\n$output\n\n")
+            } else {
+                SwarmState.updateStatus(workerId, AgentStatus.DONE, progress = 100, shortNotice = "Done ✓")
+            }
+            delay(1000L)
+        }
+
+        SwarmState.banner("MAIN_30B synthesizing all worker files & outputs...")
+        updateNotif("MAIN_30B merging outputs...")
+        SwarmState.updateStatus("MAIN_30B", AgentStatus.PLANNING, progress = 90, shortNotice = "Merging...")
+        val finalResp = sendAndWaitForReply("MAIN_30B", collected.toString(), "[]", waitReplyMs = 15000L)
+        if (finalResp != null) {
+            SwarmState.updateStatus("MAIN_30B", AgentStatus.COLLECTED, finalResp, progress = 100, shortNotice = "Merged ✓")
+            SwarmState.addLog("MAIN_30B", "FINAL_MERGE ✓", "All worker outputs sent to MAIN_30B cleanly.")
+            SwarmState.banner("100% Complete ✓ Open MAIN_30B tile for your final result!")
+        }
+    }
+
+    private suspend fun dispatchWorkerTask(workerId: String, subTask: String, encodedAttachmentsJson: String): Boolean {
+        SwarmState.updateStatus(workerId, AgentStatus.LOADING, assignedTask = subTask, progress = 20, shortNotice = "Loading...")
+        SwarmState.addLog(workerId, "ASSIGNED", subTask.take(160))
+        SwarmState.updateStatus(workerId, AgentStatus.DISPATCHING, progress = 45, shortNotice = "Sending task...")
+        val resp = sendAndWaitForReply(workerId, subTask, encodedAttachmentsJson, waitReplyMs = 7000L)
+        return if (resp == null) {
+            SwarmState.markLoggedIn(applicationContext, workerId, false)
+            SwarmState.updateStatus(workerId, AgentStatus.NEEDS_LOGIN, "Session expired", progress = 0, shortNotice = "Sign in")
+            SwarmState.addLog(workerId, "LOGIN_REQ", "Session not logged in. Marked unready.", isError = true)
+            false
+        } else {
+            SwarmState.updateStatus(workerId, AgentStatus.RUNNING_IN_CLOUD, resp, assignedTask = subTask, progress = 65, shortNotice = "Cloud working...")
+            SwarmState.addLog(workerId, "ACTIVE 65%", "Running unique sub-task in cloud.")
+            true
+        }
+    }
+
+    private suspend fun sendAndWaitForReply(
         profileId: String,
         prompt: String,
-        targetUrl: String,
-        encodedAttachmentsJson: String
-    ) {
-        SwarmState.updateStatus(profileId, AgentStatus.LOADING)
-        SwarmState.addLog(profileId, "LOAD", "Opening isolated ProfileStore ($targetUrl)...")
+        encodedAttachmentsJson: String,
+        waitReplyMs: Long
+    ): String? {
         val webView = WebView(applicationContext)
         try {
             WebViewConfigurator.configureForMuse(webView, profileId)
             webView.webChromeClient = object : WebChromeClient() {
                 override fun onConsoleMessage(cm: ConsoleMessage?): Boolean {
                     val msg = cm?.message() ?: ""
-                    val isNoise = msg.contains("Content Security Policy", true) ||
-                        msg.contains("pagead", true) ||
-                        msg.contains("adsctp", true) ||
-                        msg.contains("doubleclick", true)
-                    if (cm?.messageLevel() == ConsoleMessage.MessageLevel.ERROR && !isNoise) {
+                    if (cm?.messageLevel() == ConsoleMessage.MessageLevel.ERROR && !isHarmlessNoise(msg)) {
                         SwarmState.addLog(profileId, "JS_ERR", msg, isError = true)
                     }
                     return true
                 }
             }
 
-            val loaded = loadUrlAndWait(webView, targetUrl)
-            if (!loaded) {
-                SwarmState.updateStatus(profileId, AgentStatus.ERROR, "Page load timeout")
-                SwarmState.addLog(profileId, "TIMEOUT", "$targetUrl timed out after 25s", isError = true)
-                return
-            }
-
-            delay(4500L)
-            SwarmState.updateStatus(profileId, AgentStatus.DISPATCHING)
+            val loaded = loadUrlAndWait(webView, "https://muse.ai")
+            if (!loaded) return null
+            delay(4000L)
 
             val jsonPrompt = JSONObject.quote(prompt)
             val injectScript = """
@@ -214,7 +376,7 @@ class SwarmForegroundService : Service() {
                         }
                     }
                     const box = document.querySelector('textarea, [contenteditable="true"], input[type="text"]');
-                    if (!box) return 'NO_COMPOSER::' + document.title;
+                    if (!box) return 'NO_COMPOSER';
                     const text = $jsonPrompt;
                     box.focus();
                     if (box.tagName === 'TEXTAREA' || box.tagName === 'INPUT') {
@@ -235,28 +397,120 @@ class SwarmForegroundService : Service() {
                 })();
             """.trimIndent()
 
-            val jsResult = evalJs(webView, injectScript)
+            val res = evalJs(webView, injectScript)
+            if (res.contains("NO_COMPOSER")) return null
 
-            if (jsResult.contains("NO_COMPOSER")) {
-                SwarmState.updateStatus(profileId, AgentStatus.NEEDS_LOGIN, "Not logged in / Landing page")
-                SwarmState.addLog(profileId, "LOGIN_REQ", "Composer missing ($jsResult). Tap tile to sign in.", isError = true)
-            } else {
-                delay(6500L)
-                val preview = evalJs(
-                    webView,
-                    "(function(){ const m = document.body ? document.body.innerText : ''; return m.slice(-260); })();"
-                )
-                CookieManager.getInstance().flush()
-                SwarmState.updateStatus(profileId, AgentStatus.RUNNING_IN_CLOUD, preview)
-                SwarmState.addLog(profileId, "DISPATCHED", "Prompt + attachments sent. Cloud agent active.")
-            }
-        } catch (e: Exception) {
-            SwarmState.updateStatus(profileId, AgentStatus.ERROR, e.message ?: "Error")
-            SwarmState.addLog(profileId, "ERROR", e.message ?: "Unknown exception", isError = true)
+            delay(waitReplyMs)
+            val scraped = evalJs(
+                webView,
+                "(function(){ const t = document.body ? document.body.innerText : ''; return t.slice(-1600); })();"
+            )
+            CookieManager.getInstance().flush()
+            return unquoteJsString(scraped)
         } finally {
             withContext(Dispatchers.Main) {
                 webView.stopLoading()
                 webView.destroy()
+            }
+        }
+    }
+
+    private suspend fun scrapeLatestOutput(profileId: String): String {
+        val webView = WebView(applicationContext)
+        try {
+            WebViewConfigurator.configureForMuse(webView, profileId)
+            val loaded = loadUrlAndWait(webView, "https://muse.ai")
+            if (!loaded) return ""
+            delay(3800L)
+            val scraped = evalJs(
+                webView,
+                """
+                (function() {
+                    const links = Array.from(document.querySelectorAll('a[href]'))
+                        .map(a => a.href)
+                        .filter(h => h.includes('download') || h.includes('blob') || h.includes('asset') || h.includes('file'))
+                        .slice(-5);
+                    const text = document.body ? document.body.innerText.slice(-1200) : '';
+                    return text + (links.length ? '\nLinks: ' + links.join(', ') : '');
+                })();
+                """.trimIndent()
+            )
+            return unquoteJsString(scraped)
+        } finally {
+            withContext(Dispatchers.Main) {
+                webView.stopLoading()
+                webView.destroy()
+            }
+        }
+    }
+
+    private fun unquoteJsString(raw: String): String {
+        return try {
+            JSONObject("{\"v\":$raw}").getString("v")
+        } catch (_: Exception) {
+            raw.trim('"')
+        }
+    }
+
+    private fun isHarmlessNoise(msg: String): Boolean {
+        return msg.contains("Content Security Policy", true) ||
+            msg.contains("Permissions policy", true) ||
+            msg.contains("accelerometer", true) ||
+            msg.contains("Minified React error", true) ||
+            msg.contains("pagead", true) ||
+            msg.contains("adsctp", true) ||
+            msg.contains("doubleclick", true)
+    }
+
+    private suspend fun encodeAttachmentsForJs(): String = withContext(Dispatchers.IO) {
+        val items = SwarmState.attachments.value
+        if (items.isEmpty()) return@withContext "[]"
+        val arr = JSONArray()
+        for (item in items) {
+            try {
+                val bytes = contentResolver.openInputStream(item.uri)?.use { it.readBytes() } ?: continue
+                if (bytes.size > 4 * 1024 * 1024) continue
+                val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+                arr.put(JSONObject().apply {
+                    put("name", item.displayName)
+                    put("mime", item.mimeType)
+                    put("b64", b64)
+                })
+            } catch (_: Exception) {}
+        }
+        arr.toString()
+    }
+
+    private suspend fun runHybridCloudRelay(relayUrl: String, prompt: String, targetIds: List<String>) {
+        SwarmState.setRunning(true)
+        SwarmState.resetBatch(targetIds)
+        withContext(Dispatchers.IO) {
+            try {
+                val conn = (URL(relayUrl).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    setRequestProperty("Content-Type", "application/json")
+                    connectTimeout = 15000
+                    readTimeout = 60000
+                    doOutput = true
+                }
+                val payload = JSONObject().apply {
+                    put("command", prompt)
+                    put("agents", JSONArray(targetIds))
+                }.toString()
+                conn.outputStream.use { it.write(payload.toByteArray()) }
+                val code = conn.responseCode
+                val body = (if (code in 200..299) conn.inputStream else conn.errorStream)
+                    ?.bufferedReader()?.readText() ?: ""
+                if (code in 200..299) {
+                    targetIds.forEach {
+                        SwarmState.updateStatus(it, AgentStatus.DONE, body.take(240), progress = 100, shortNotice = "Done ✓")
+                    }
+                    SwarmState.addLog("CLOUD", "OK", "Relay dispatched ${targetIds.size} agents.")
+                } else {
+                    SwarmState.addLog("CLOUD", "ERR $code", body.take(200), isError = true)
+                }
+            } catch (e: Exception) {
+                SwarmState.addLog("CLOUD", "EXCEPTION", e.message ?: "Error", isError = true)
             }
         }
     }
@@ -314,7 +568,7 @@ class SwarmForegroundService : Service() {
             Notification.Builder(this)
         }
         return builder
-            .setContentTitle("MuseSwarm v3 Active")
+            .setContentTitle("MuseSwarm v5 Orchestrator")
             .setContentText(text)
             .setSmallIcon(android.R.drawable.ic_popup_sync)
             .setOngoing(true)
@@ -335,8 +589,8 @@ class SwarmForegroundService : Service() {
         const val CHANNEL_ID = "muse_swarm_channel"
         const val NOTIF_ID = 101
         const val ACTION_STOP = "STOP_SWARM"
+        const val ACTION_COLLECT_TO_MAIN = "COLLECT_TO_MAIN"
         const val EXTRA_PROMPT = "EXTRA_PROMPT"
         const val EXTRA_IDS = "EXTRA_IDS"
-        const val EXTRA_URL = "EXTRA_URL"
     }
 }

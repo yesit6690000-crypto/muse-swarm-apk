@@ -36,6 +36,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.GridView
@@ -48,14 +49,15 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.webkit.WebViewFeature
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -67,6 +69,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        SwarmState.loadSavedLogins(applicationContext)
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
                 MuseSwarmRoot()
@@ -135,18 +138,22 @@ fun SwarmGridTab(onOpenProfile: (String) -> Unit) {
     val activeBanner by SwarmState.activeBanner.collectAsState()
     val attachments by SwarmState.attachments.collectAsState()
 
-    var commandText by remember { mutableStateOf("Run your task") }
-    val multiProfileSupported = remember {
-        WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
-    }
+    var commandText by remember { mutableStateOf("") }
+    val readyWorkers = profiles.filter { it.id != "MAIN_30B" && it.isLoggedIn }
+    val readyWorkersCount = readyWorkers.size
+    val doneWorkersCount = readyWorkers.count { it.status == AgentStatus.DONE || it.status == AgentStatus.COLLECTED }
+    val activeProgressList = profiles.filter { it.isLoggedIn && it.progress > 0 }
+    val overallPct = if (activeProgressList.isNotEmpty()) {
+        (activeProgressList.sumOf { it.progress } / activeProgressList.size).coerceIn(0, 100)
+    } else 0
 
     val filePicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
         uris.forEach { uri ->
-            val name = queryFileName(context, uri)
-            val mime = context.contentResolver.getType(uri) ?: "application/octet-stream"
-            SwarmState.addAttachment(AttachedItem(uri, name, mime))
+            SwarmState.addAttachment(
+                AttachedItem(uri, queryFileName(context, uri), context.contentResolver.getType(uri) ?: "application/octet-stream")
+            )
         }
     }
 
@@ -154,9 +161,9 @@ fun SwarmGridTab(onOpenProfile: (String) -> Unit) {
         ActivityResultContracts.GetMultipleContents()
     ) { uris ->
         uris.forEach { uri ->
-            val name = queryFileName(context, uri)
-            val mime = context.contentResolver.getType(uri) ?: "image/jpeg"
-            SwarmState.addAttachment(AttachedItem(uri, name, mime))
+            SwarmState.addAttachment(
+                AttachedItem(uri, queryFileName(context, uri), context.contentResolver.getType(uri) ?: "image/jpeg")
+            )
         }
     }
 
@@ -166,11 +173,7 @@ fun SwarmGridTab(onOpenProfile: (String) -> Unit) {
         if (res.resultCode == Activity.RESULT_OK) {
             val spoken = res.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
             if (!spoken.isNullOrBlank()) {
-                commandText = if (commandText == "Run your task" || commandText.isBlank()) {
-                    spoken
-                } else {
-                    "$commandText $spoken"
-                }
+                commandText = if (commandText.isBlank()) spoken else "$commandText $spoken"
             }
         }
     }
@@ -178,21 +181,56 @@ fun SwarmGridTab(onOpenProfile: (String) -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 16.dp, vertical = 10.dp)
+            .padding(horizontal = 14.dp, vertical = 10.dp)
     ) {
-        Text("MuseSwarm v3 · 1+30 (60B)", color = Color.White, fontSize = 21.sp, fontWeight = FontWeight.Bold)
-        Text(
-            text = if (multiProfileSupported) "ProfileStore + Multimodal: READY" else "Update Android System WebView!",
-            color = if (multiProfileSupported) Color(0xFF34D399) else Color(0xFFF87171),
-            fontSize = 12.sp
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column {
+                Text("MuseSwarm v5 · 1+30 (60B)", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    text = "Ready: $readyWorkersCount/30  ·  Done: $doneWorkersCount/$readyWorkersCount",
+                    color = if (readyWorkersCount > 0) Color(0xFF34D399) else Color(0xFFFBBF24),
+                    fontSize = 12.sp
+                )
+            }
+            if (overallPct > 0) {
+                Surface(
+                    color = if (overallPct == 100) Color(0xFF065F46) else Color(0xFF1E3A8A),
+                    shape = RoundedCornerShape(8.dp)
+                ) {
+                    Text(
+                        text = if (overallPct == 100) "100% ✓" else "$overallPct%",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
+            }
+        }
+
+        if (overallPct > 0) {
+            Spacer(Modifier.height(6.dp))
+            LinearProgressIndicator(
+                progress = { overallPct / 100f },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(6.dp)
+                    .clip(RoundedCornerShape(3.dp)),
+                color = if (overallPct == 100) Color(0xFF34D399) else Color(0xFF38BDF8),
+                trackColor = Color(0xFF1E293B)
+            )
+        }
 
         Spacer(Modifier.height(8.dp))
 
         OutlinedTextField(
             value = commandText,
             onValueChange = { commandText = it },
-            label = { Text("Muse Multimodal Command") },
+            label = { Text("Command to MAIN_30B (auto-splits to workers)") },
             modifier = Modifier.fillMaxWidth(),
             maxLines = 3,
             trailingIcon = {
@@ -208,13 +246,9 @@ fun SwarmGridTab(onOpenProfile: (String) -> Unit) {
                             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                             putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak your Muse Swarm task...")
                         }
-                        try {
-                            voiceLauncher.launch(intent)
-                        } catch (_: Exception) {
-                            SwarmState.banner("Voice input unavailable on this device.")
-                        }
+                        try { voiceLauncher.launch(intent) } catch (_: Exception) {}
                     }) {
-                        Icon(Icons.Default.Mic, contentDescription = "Voice Command", tint = Color(0xFFFBBF24))
+                        Icon(Icons.Default.Mic, contentDescription = "Voice", tint = Color(0xFFFBBF24))
                     }
                 }
             }
@@ -242,25 +276,30 @@ fun SwarmGridTab(onOpenProfile: (String) -> Unit) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
             Button(
                 onClick = {
-                    val workerIds = ArrayList((1..27).map { "W%02d".format(it) })
-                    startSwarm(context, commandText, workerIds)
+                    val readyIds = SwarmState.getReadyWorkerIds()
+                    startServiceAction(context, null, commandText.ifBlank { "Run your task" }, readyIds)
                 },
-                enabled = !isRunning,
+                enabled = !isRunning && readyWorkersCount > 0,
                 modifier = Modifier.weight(1f)
             ) {
-                Text("Fire W01-W27", fontSize = 13.sp)
+                Text("1. Split & Fire ($readyWorkersCount)", fontSize = 12.sp)
             }
 
             Button(
                 onClick = {
-                    val reducerIds = ArrayList((28..30).map { "W%02d".format(it) })
-                    startSwarm(context, "Compress your 9 outputs into digest", reducerIds)
+                    val readyIds = SwarmState.getReadyWorkerIds()
+                    startServiceAction(
+                        context,
+                        SwarmForegroundService.ACTION_COLLECT_TO_MAIN,
+                        commandText.ifBlank { "Synthesize all outputs" },
+                        readyIds
+                    )
                 },
-                enabled = !isRunning,
+                enabled = !isRunning && readyWorkersCount > 0,
                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0D9488)),
                 modifier = Modifier.weight(1f)
             ) {
-                Text("Run Reducers", fontSize = 13.sp)
+                Text("2. Collect -> MAIN", fontSize = 12.sp)
             }
         }
 
@@ -282,7 +321,7 @@ fun SwarmGridTab(onOpenProfile: (String) -> Unit) {
         }
 
         Spacer(Modifier.height(6.dp))
-        Text(activeBanner, color = Color(0xFF94A3B8), fontSize = 12.sp)
+        Text(activeBanner, color = Color(0xFF94A3B8), fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
         Spacer(Modifier.height(8.dp))
 
         LazyVerticalGrid(
@@ -292,22 +331,83 @@ fun SwarmGridTab(onOpenProfile: (String) -> Unit) {
             modifier = Modifier.weight(1f)
         ) {
             items(profiles, key = { it.id }) { item ->
-                val bg = when (item.status) {
-                    AgentStatus.RUNNING_IN_CLOUD -> Color(0xFF065F46)
-                    AgentStatus.LOADING, AgentStatus.DISPATCHING -> Color(0xFF1D4ED8)
-                    AgentStatus.NEEDS_LOGIN, AgentStatus.ERROR -> Color(0xFF991B1B)
-                    AgentStatus.QUEUED -> Color(0xFF334155)
-                    AgentStatus.IDLE -> Color(0xFF1E293B)
+                val isComplete = item.status == AgentStatus.DONE || item.status == AgentStatus.COLLECTED || item.progress == 100
+                val bg = when {
+                    isComplete -> Color(0xFF065F46)
+                    item.status == AgentStatus.RUNNING_IN_CLOUD -> Color(0xFF047857)
+                    item.status == AgentStatus.PLANNING || item.status == AgentStatus.DISPATCHING || item.status == AgentStatus.LOADING -> Color(0xFF1D4ED8)
+                    item.status == AgentStatus.NEEDS_LOGIN || item.status == AgentStatus.ERROR -> Color(0xFF991B1B)
+                    item.isLoggedIn -> Color(0xFF1E3A5F)
+                    else -> Color(0xFF1E293B)
                 }
                 Column(
                     modifier = Modifier
                         .background(bg, RoundedCornerShape(10.dp))
                         .clickable { onOpenProfile(item.id) }
-                        .padding(10.dp)
+                        .padding(9.dp)
                 ) {
-                    Text(item.id, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                    Text(item.role, color = Color(0xFFCBD5E1), fontSize = 10.sp)
-                    Text(item.status.name, color = Color(0xFF93C5FD), fontSize = 10.sp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(item.id, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        when {
+                            isComplete -> Icon(
+                                Icons.Default.CheckCircle,
+                                contentDescription = "Done",
+                                tint = Color(0xFF6EE7B7),
+                                modifier = Modifier.size(16.dp)
+                            )
+                            item.progress > 0 -> Text(
+                                "${item.progress}%",
+                                color = Color(0xFFBAE6FD),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            item.isLoggedIn -> Text(
+                                "READY",
+                                color = Color(0xFF34D399),
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            else -> Text(
+                                "LOGIN",
+                                color = Color(0xFFFBBF24),
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+
+                    Text(item.role, color = Color(0xFFCBD5E1), fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+
+                    if (item.progress > 0) {
+                        Spacer(Modifier.height(4.dp))
+                        LinearProgressIndicator(
+                            progress = { item.progress / 100f },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(2.dp)),
+                            color = if (isComplete) Color(0xFF6EE7B7) else Color(0xFF38BDF8),
+                            trackColor = Color(0xFF0F172A)
+                        )
+                    } else {
+                        Spacer(Modifier.height(4.dp))
+                    }
+
+                    val noticeText = item.shortNotice.ifBlank {
+                        if (item.isLoggedIn) "Ready" else "Tap to sign in"
+                    }
+                    Text(
+                        text = noticeText,
+                        color = if (isComplete) Color(0xFF6EE7B7) else if (item.isLoggedIn) Color(0xFFE2E8F0) else Color(0xFFFBBF24),
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
         }
@@ -318,48 +418,56 @@ fun SwarmGridTab(onOpenProfile: (String) -> Unit) {
 fun LivePipelineTab() {
     val logs by SwarmState.logs.collectAsState()
     val profiles by SwarmState.profiles.collectAsState()
+    val snapshots = profiles.filter { it.lastOutput.isNotBlank() }
 
     Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
-        Text("Live Pipeline Telemetry", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-        Text("Real-time trace + WebView JS console diagnostics", color = Color(0xFF94A3B8), fontSize = 12.sp)
-        Spacer(Modifier.height(12.dp))
+        Text("Live Pipeline & Outputs", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(10.dp))
 
-        if (logs.isEmpty()) {
-            Text(
-                "No pipeline runs yet. Tap any tile to open Muse, log in, or tap Fire W01-W27.",
-                color = Color(0xFF64748B),
-                fontSize = 13.sp
-            )
-        } else {
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
-                items(logs) { log ->
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
+            if (snapshots.isNotEmpty()) {
+                item {
+                    Text("Collected Agent Outputs (${snapshots.size})", color = Color(0xFF34D399), fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                }
+                items(snapshots) { agent ->
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(
-                                if (log.isError) Color(0xFF450A0A) else Color(0xFF1E293B),
-                                RoundedCornerShape(8.dp)
-                            )
+                            .background(Color(0xFF0F2922), RoundedCornerShape(8.dp))
                             .padding(10.dp)
                     ) {
-                        Text(
-                            "${log.time}  |  ${log.agentId}  |  ${log.stage}",
-                            color = if (log.isError) Color(0xFFFCA5A5) else Color(0xFF38BDF8),
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
-                        )
+                        Text("${agent.id} (${agent.progress}% · ${agent.status.name})", color = Color(0xFF34D399), fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        if (agent.assignedTask.isNotBlank()) {
+                            Text("Task: ${agent.assignedTask}", color = Color(0xFF93C5FD), fontSize = 11.sp)
+                        }
                         Spacer(Modifier.height(4.dp))
-                        Text(log.message, color = Color.White, fontSize = 12.sp)
+                        Text(agent.lastOutput.take(500), color = Color.White, fontSize = 12.sp)
                     }
                 }
+                item { Spacer(Modifier.height(8.dp)) }
             }
-        }
 
-        val activePreviews = profiles.filter { it.lastOutput.isNotBlank() }
-        if (activePreviews.isNotEmpty()) {
-            Spacer(Modifier.height(8.dp))
-            Text("Latest Agent Snapshots (${activePreviews.size})", color = Color(0xFF34D399), fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            item {
+                Text("Execution Trace (${logs.size})", color = Color(0xFF93C5FD), fontSize = 14.sp, fontWeight = FontWeight.Bold)
+            }
+            items(logs) { log ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(if (log.isError) Color(0xFF450A0A) else Color(0xFF1E293B), RoundedCornerShape(8.dp))
+                        .padding(10.dp)
+                ) {
+                    Text(
+                        "${log.time}  |  ${log.agentId}  |  ${log.stage}",
+                        color = if (log.isError) Color(0xFFFCA5A5) else Color(0xFF38BDF8),
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(log.message, color = Color.White, fontSize = 12.sp)
+                }
+            }
         }
     }
 }
@@ -480,8 +588,14 @@ private suspend fun fetchGitHubOutputs(repo: String, token: String): Pair<List<S
         }
     }
 
-private fun startSwarm(context: android.content.Context, prompt: String, ids: ArrayList<String>) {
+private fun startServiceAction(
+    context: android.content.Context,
+    action: String?,
+    prompt: String,
+    ids: ArrayList<String>
+) {
     val intent = Intent(context, SwarmForegroundService::class.java).apply {
+        if (action != null) this.action = action
         putExtra(SwarmForegroundService.EXTRA_PROMPT, prompt)
         putStringArrayListExtra(SwarmForegroundService.EXTRA_IDS, ids)
     }
@@ -543,8 +657,14 @@ fun ProfileBrowserScreen(profileId: String, onClose: () -> Unit) {
             }
             Button(
                 onClick = {
-                    CookieManager.getInstance().flush()
-                    onClose()
+                    webViewRef?.evaluateJavascript(
+                        "(function(){ return !!document.querySelector('textarea, [contenteditable=\"true\"]'); })();"
+                    ) { hasComposer ->
+                        val loggedIn = hasComposer?.contains("true") == true
+                        SwarmState.markLoggedIn(context, profileId, loggedIn)
+                        CookieManager.getInstance().flush()
+                        onClose()
+                    }
                 },
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
             ) {
@@ -552,7 +672,6 @@ fun ProfileBrowserScreen(profileId: String, onClose: () -> Unit) {
             }
         }
 
-        // Quick URL Switcher Chips
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -621,6 +740,9 @@ fun ProfileBrowserScreen(profileId: String, onClose: () -> Unit) {
                         override fun onConsoleMessage(cm: ConsoleMessage?): Boolean {
                             val msg = cm?.message() ?: ""
                             val isNoise = msg.contains("Content Security Policy", true) ||
+                                msg.contains("Permissions policy", true) ||
+                                msg.contains("accelerometer", true) ||
+                                msg.contains("Minified React error", true) ||
                                 msg.contains("pagead", true) ||
                                 msg.contains("adsctp", true) ||
                                 msg.contains("doubleclick", true)
@@ -641,6 +763,13 @@ fun ProfileBrowserScreen(profileId: String, onClose: () -> Unit) {
                             isLoading = false
                             if (url != null) urlInput = url
                             CookieManager.getInstance().flush()
+                            view?.evaluateJavascript(
+                                "(function(){ return !!document.querySelector('textarea, [contenteditable=\"true\"]'); })();"
+                            ) { hasComposer ->
+                                if (hasComposer?.contains("true") == true) {
+                                    SwarmState.markLoggedIn(context, profileId, true)
+                                }
+                            }
                         }
 
                         override fun onReceivedError(

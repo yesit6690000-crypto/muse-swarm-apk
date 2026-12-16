@@ -1,5 +1,6 @@
 package com.museswarm.app
 
+import android.content.Context
 import android.net.Uri
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -10,13 +11,17 @@ import java.util.Date
 import java.util.Locale
 
 enum class AgentStatus {
-    IDLE, QUEUED, LOADING, DISPATCHING, RUNNING_IN_CLOUD, NEEDS_LOGIN, ERROR
+    IDLE, QUEUED, PLANNING, LOADING, DISPATCHING, RUNNING_IN_CLOUD, DONE, COLLECTED, NEEDS_LOGIN, ERROR
 }
 
 data class AgentProfile(
     val id: String,
     val role: String,
+    val isLoggedIn: Boolean = false,
     val status: AgentStatus = AgentStatus.IDLE,
+    val progress: Int = 0,
+    val shortNotice: String = "",
+    val assignedTask: String = "",
     val lastOutput: String = ""
 )
 
@@ -35,6 +40,9 @@ data class PipelineLogEntry(
 )
 
 object SwarmState {
+    private const val PREFS_NAME = "muse_swarm_prefs"
+    private const val KEY_LOGGED_IN = "logged_in_ids"
+
     private val initialProfiles: List<AgentProfile> = buildList {
         add(AgentProfile("MAIN_30B", "Supreme Hub (30B)"))
         for (i in 1..27) {
@@ -51,7 +59,7 @@ object SwarmState {
     private val _isRunning = MutableStateFlow(false)
     val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
 
-    private val _activeBanner = MutableStateFlow("Ready. Tap any profile to log in, attach files/voice, & Fire Swarm.")
+    private val _activeBanner = MutableStateFlow("Tap profiles to sign in once. Only READY profiles will run.")
     val activeBanner: StateFlow<String> = _activeBanner.asStateFlow()
 
     private val _logs = MutableStateFlow<List<PipelineLogEntry>>(emptyList())
@@ -63,6 +71,47 @@ object SwarmState {
     private val _hybridRelayUrl = MutableStateFlow("")
     val hybridRelayUrl: StateFlow<String> = _hybridRelayUrl.asStateFlow()
 
+    fun loadSavedLogins(context: Context) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val saved = prefs.getStringSet(KEY_LOGGED_IN, emptySet()) ?: emptySet()
+        _profiles.update { list ->
+            list.map {
+                val logged = it.id in saved
+                it.copy(
+                    isLoggedIn = logged,
+                    shortNotice = if (logged) "Ready" else "Tap to login"
+                )
+            }
+        }
+    }
+
+    fun markLoggedIn(context: Context, id: String, loggedIn: Boolean) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val current = (prefs.getStringSet(KEY_LOGGED_IN, emptySet()) ?: emptySet()).toMutableSet()
+        if (loggedIn) current.add(id) else current.remove(id)
+        prefs.edit().putStringSet(KEY_LOGGED_IN, current).apply()
+
+        _profiles.update { list ->
+            list.map {
+                if (it.id == id) {
+                    it.copy(
+                        isLoggedIn = loggedIn,
+                        status = if (loggedIn && it.status == AgentStatus.NEEDS_LOGIN) AgentStatus.IDLE else it.status,
+                        shortNotice = if (loggedIn) "Ready" else "Tap to login"
+                    )
+                } else it
+            }
+        }
+    }
+
+    fun getReadyWorkerIds(): ArrayList<String> {
+        return ArrayList(
+            _profiles.value
+                .filter { it.id != "MAIN_30B" && it.isLoggedIn }
+                .map { it.id }
+        )
+    }
+
     fun setHybridRelayUrl(url: String) {
         _hybridRelayUrl.value = url.trim()
     }
@@ -73,10 +122,6 @@ object SwarmState {
 
     fun removeAttachment(uri: Uri) {
         _attachments.update { list -> list.filterNot { it.uri == uri } }
-    }
-
-    fun clearAttachments() {
-        _attachments.value = emptyList()
     }
 
     fun setRunning(running: Boolean) {
@@ -94,12 +139,22 @@ object SwarmState {
         }
     }
 
-    fun updateStatus(id: String, status: AgentStatus, outputPreview: String = "") {
+    fun updateStatus(
+        id: String,
+        status: AgentStatus,
+        outputPreview: String = "",
+        assignedTask: String = "",
+        progress: Int? = null,
+        shortNotice: String? = null
+    ) {
         _profiles.update { list ->
             list.map {
                 if (it.id == id) {
                     it.copy(
                         status = status,
+                        progress = progress?.coerceIn(0, 100) ?: it.progress,
+                        shortNotice = shortNotice ?: it.shortNotice,
+                        assignedTask = if (assignedTask.isNotBlank()) assignedTask else it.assignedTask,
                         lastOutput = if (outputPreview.isNotBlank()) outputPreview else it.lastOutput
                     )
                 } else it
@@ -110,7 +165,16 @@ object SwarmState {
     fun resetBatch(ids: List<String>) {
         val set = ids.toSet()
         _profiles.update { list ->
-            list.map { if (it.id in set) it.copy(status = AgentStatus.QUEUED) else it }
+            list.map {
+                if (it.id in set) {
+                    it.copy(
+                        status = AgentStatus.QUEUED,
+                        progress = 5,
+                        shortNotice = "Queued...",
+                        lastOutput = ""
+                    )
+                } else it
+            }
         }
     }
 }

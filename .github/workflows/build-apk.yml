@@ -1,4 +1,4 @@
-name: Build MuseSwarm v3 Debug APK
+name: Build MuseSwarm v5 Persistent-Signed APK
 
 on:
   push:
@@ -18,16 +18,16 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Setup Gradle & Build Debug APK
+      - name: Setup Gradle & Build Persistent-Signed APK
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
 
-      - name: Assemble Debug APK
-        run: gradle assembleDebug --no-daemon
+      - name: Assemble Debug APK (Persistent Keystore)
+        run: gradle assembleDebug -PVERSION_CODE=$((10 + ${{ github.run_number }})) -PRUN_NUM=${{ github.run_number }} --no-daemon
 
-      - name: Upload MuseSwarm v3 APK
+      - name: Upload MuseSwarm v5 APK
         uses: actions/upload-artifact@v4
         with:
-          name: MuseSwarm-v3-APK
+          name: MuseSwarm-v5-APK
           path: app/build/outputs/apk/debug/app-debug.apk

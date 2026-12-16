@@ -8,17 +8,33 @@ android {
     namespace = "com.museswarm.app"
     compileSdk = 35
 
+    val vCode = (project.findProperty("VERSION_CODE")?.toString()?.toIntOrNull()) ?: 10
+    val runNum = project.findProperty("RUN_NUM")?.toString() ?: "0"
+
     defaultConfig {
         applicationId = "com.museswarm.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "3.0.0"
+        versionCode = vCode
+        versionName = "5.0.$runNum"
+    }
+
+    signingConfigs {
+        create("persistent") {
+            storeFile = file("museswarm-signing.jks")
+            storePassword = "museswarm2026"
+            keyAlias = "museswarm"
+            keyPassword = "museswarm2026"
+        }
     }
 
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("persistent")
+        }
         release {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("persistent")
         }
     }
     compileOptions {
