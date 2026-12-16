@@ -1,55 +1,69 @@
 package com.museswarm.app
 
 import android.annotation.SuppressLint
-import android.view.View
-import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.WebSettings
 import android.webkit.WebView
-import androidx.webkit.ProfileStore
-import androidx.webkit.WebViewCompat
-import androidx.webkit.WebViewFeature
 
 object WebViewConfigurator {
-    const val CHROME_MOBILE_UA =
-        "Mozilla/5.0 (Linux; Android 15; Pixel 9 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
-    const val CHROME_DESKTOP_UA =
+    const val MOBILE_UA =
+        "Mozilla/5.0 (Linux; Android 14; Pixel 8 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+    const val DESKTOP_UA =
         "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
     @SuppressLint("SetJavaScriptEnabled")
-    fun configureForMuse(webView: WebView, profileId: String, desktopMode: Boolean = false) {
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
-            ProfileStore.getInstance().getOrCreateProfile(profileId)
-            WebViewCompat.setProfile(webView, profileId)
-        }
-
-        webView.layoutParams = ViewGroup.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.MATCH_PARENT
-        )
-        webView.setLayerType(View.LAYER_TYPE_HARDWARE, null)
-
-        val cookieManager = CookieManager.getInstance()
-        cookieManager.setAcceptCookie(true)
-        cookieManager.setAcceptThirdPartyCookies(webView, true)
+    fun configure(webView: WebView, desktopMode: Boolean = false) {
+        val cm = CookieManager.getInstance()
+        cm.setAcceptCookie(true)
+        cm.setAcceptThirdPartyCookies(webView, true)
 
         webView.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
             databaseEnabled = true
-            useWideViewPort = true
-            loadWithOverviewMode = true
-            setSupportZoom(true)
-            builtInZoomControls = true
-            displayZoomControls = false
             allowFileAccess = true
             allowContentAccess = true
             javaScriptCanOpenWindowsAutomatically = true
             setSupportMultipleWindows(false)
+            loadWithOverviewMode = true
+            useWideViewPort = desktopMode
+            builtInZoomControls = true
+            displayZoomControls = false
             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
             cacheMode = WebSettings.LOAD_DEFAULT
-            mediaPlaybackRequiresUserGesture = false
-            userAgentString = if (desktopMode) CHROME_DESKTOP_UA else CHROME_MOBILE_UA
+            userAgentString = if (desktopMode) DESKTOP_UA else MOBILE_UA
         }
+    }
+
+    fun injectUltraBridge(webView: WebView) {
+        val js = """
+            (function() {
+              if (window.__ultraBridgeInstalled) return;
+              window.__ultraBridgeInstalled = true;
+              window.__capturedPayloads = [];
+              const origFetch = window.fetch;
+              window.fetch = async function(...args) {
+                const res = await origFetch.apply(this, args);
+                try {
+                  const clone = res.clone();
+                  const ct = (clone.headers.get('content-type') || '').toLowerCase();
+                  if (ct.includes('json') || ct.includes('text') || ct.includes('markdown') || ct.includes('epub')) {
+                    const bodyText = await clone.text();
+                    if (bodyText && bodyText.length > 200) {
+                      window.__capturedPayloads.push({
+                        url: String(args[0] || ''),
+                        type: ct,
+                        text: bodyText.slice(0, 120000),
+                        ts: Date.now()
+                      });
+                      if (window.__capturedPayloads.length > 10) window.__capturedPayloads.shift();
+                    }
+                  }
+                } catch (e) {}
+                return res;
+              };
+            })();
+        """.trimIndent()
+        webView.evaluateJavascript(js, null)
     }
 }

@@ -1,148 +1,145 @@
 package com.museswarm.app
 
-/**
- * Internal Neural Bus v13:
- * - Embeds a unique RunID nonce ([RUN_ID:MSxxxxx]) per dispatch so old chat history can NEVER leak into a new run.
- * - Rejects "Still sending", "Idle", prompt-echoes, and clarification cards from being marked DONE.
- * - Attaches real downloaded/blob-captured/materialized files from W01..W30 directly to MAIN_30B.
- */
 object SwarmBus {
 
-    fun buildPlannerPrompt(userGoal: String, readyWorkerIds: List<String>, attachmentNames: List<String>, runId: String): String {
-        val workerList = readyWorkerIds.joinToString(", ")
-        val filesLine = if (attachmentNames.isNotEmpty()) {
-            "Attached files available to every Senior SWE: ${attachmentNames.joinToString(", ")}\n"
-        } else ""
+    data class WorkerDeliverable(
+        val workerId: String,
+        val fileName: String,
+        val rawContent: String,
+        val wordCount: Int,
+        val checksum: String
+    )
 
+    fun buildPlannerPrompt(runId: String, userGoal: String, workerIds: List<String>): String {
+        val idList = workerIds.joinToString(", ")
         return """
-            [PRINCIPAL_ARCHITECT_ORCHESTRATION :: RUN_ID:$runId]
-            Role: You are MAIN_30B, the Principal Staff Software Architect leading ${readyWorkerIds.size} external Senior Software Engineers ($workerList).
-            CRITICAL:
-            - DO NOT execute this task yourself and DO NOT spawn your own internal subagents.
-            - ONLY split the user goal into ${readyWorkerIds.size} independent, parallel sub-tasks—one per external Senior SWE ($workerList).
-            - NEVER assign one worker to wait for another worker's output.
-            - ONLY you (MAIN_30B) will assemble the final deliverable once their real files are attached back to you.
-            ${filesLine}Strict Output Format:
-            For each worker ID in ($workerList), output one block starting with @@@ID and ending with @@@END (replace ID with the actual worker ID).
-            Do NOT write any placeholder text or example tags.
-
+            [PRINCIPAL_ARCHITECT_TASK_SPLIT :: RUN_ID:$runId]
+            You are MAIN_30B (Principal Staff Software Architect).
+            Decompose the user goal into ${workerIds.size} independent, non-overlapping parallel sub-tasks—one for each Senior SWE: $idList.
+            CRITICAL RULES:
+            - Do NOT spawn your own internal sub-agents.
+            - NEVER make one worker wait for another worker.
+            - Output one block per worker ID using exact markers:
+              @@@ID
+              <concise, self-contained engineering & research instruction>
+              @@@END
             User Goal: $userGoal
         """.trimIndent()
     }
 
-    fun parseStrictPlan(
-        assistantReply: String,
-        workerIds: List<String>,
-        userGoal: String
-    ): Map<String, String> {
-        val result = mutableMapOf<String, String>()
-        val cleanReply = assistantReply.trim()
-
-        for ((idx, id) in workerIds.withIndex()) {
-            val atRegex = Regex("""@@@$id\b[:\s]*(.*?)\s*@@@END""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
-            val atMatch = atRegex.findAll(cleanReply).lastOrNull()?.groupValues?.getOrNull(1)?.trim()
-
-            val tagMatch = if (atMatch.isNullOrBlank()) {
-                val tagRegex = Regex("""\[TASK\s+$id\]\s*(.*?)\s*\[/TASK\]""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
-                tagRegex.findAll(cleanReply).lastOrNull()?.groupValues?.getOrNull(1)?.trim()
-            } else atMatch
-
-            val lineMatch = if (tagMatch.isNullOrBlank()) {
-                cleanReply.lines()
-                    .map { it.trim() }
-                    .lastOrNull { line ->
-                        line.startsWith("$id:", ignoreCase = true) ||
-                            line.startsWith("[$id]", ignoreCase = true)
-                    }
-                    ?.substringAfter(":", "")
-                    ?.ifBlank { null }
-                    ?.trim()
-            } else tagMatch
-
-            val candidate = lineMatch?.trim().orEmpty()
-            val lower = candidate.lowercase()
-            val isBad = candidate.length < 18 ||
-                lower.contains("<instruction>") ||
-                lower.contains("<specific") ||
-                lower.contains("concrete action for") ||
-                lower.contains("replace id with") ||
-                (candidate.startsWith("<") && candidate.endsWith(">"))
-
-            result[id] = if (!isBad) {
-                candidate
+    fun parseWorkerTasks(plannerOutput: String, workerIds: List<String>, fallbackGoal: String): Map<String, String> {
+        val result = linkedMapOf<String, String>()
+        for (id in workerIds) {
+            val regex = Regex("@@@$id\\s*([\\s\\S]*?)@@@END")
+            val match = regex.findAll(plannerOutput).lastOrNull()?.groupValues?.get(1)?.trim()
+            result[id] = if (!match.isNullOrBlank() && match.length > 15) {
+                match
             } else {
-                "As Senior Software Engineer $id, execute independent parallel module ${idx + 1} of ${workerIds.size} for: \"$userGoal\". " +
-                    "Deliver complete, verified, production-grade content or downloadable file directly."
+                "Execute your specialized part for: $fallbackGoal"
             }
         }
         return result
     }
 
     fun buildWorkerEnvelope(
+        runId: String,
         workerId: String,
-        workerRole: String,
+        roleTitle: String,
         masterGoal: String,
-        assignedSubTask: String,
-        totalWorkers: Int,
-        runId: String
-    ): String {
-        return """
-            [SWARM_BUS_DISPATCH :: $workerId ($workerRole) :: RUN_ID:$runId]
-            Persona: You are a Senior Software Engineer ($workerId) reporting to MAIN_30B (Principal Staff Architect).
-            Master Goal: $masterGoal
-            Your Assigned Module (1 of $totalWorkers): $assignedSubTask
+        subTask: String
+    ): String = """
+        [SWARM_BUS_DISPATCH :: $workerId ($roleTitle) :: RUN_ID:$runId]
+        Master Goal: $masterGoal
+        Assigned Sub-Task: $subTask
 
-            Senior Engineering Execution Rules:
-            - Execute with Senior Software Engineer rigor, accuracy, and completeness right now.
-            - NEVER ask clarifying questions, NEVER present option cards, and NEVER wait for other engineers.
-            - Provide your full content/data/code directly in your response (and attach a downloadable file if applicable).
-            - End your completed reply with: [DONE_${workerId}_$runId]
-        """.trimIndent()
-    }
+        STRICT EXECUTION & INTERCONNECT RULES:
+        1. Complete your sub-task independently right now. Do NOT ask questions or wait for other workers.
+        2. Generate your requested file(s) AND output the FULL raw text content inside the exact markers below so Principal Architect (MAIN_30B) can audit every line:
 
-    fun buildMasterSynthesisPayload(
-        userGoal: String,
-        workerOutputs: Map<String, String>,
-        attachedFileNames: List<String>,
-        runId: String
-    ): String {
-        val sb = StringBuilder()
-        sb.appendLine("[PRINCIPAL_ARCHITECT_FINAL_SYNTHESIS :: RUN_ID:$runId]")
-        sb.appendLine("You are MAIN_30B (Principal Staff Software Architect).")
-        sb.appendLine("REAL FILES FROM ${workerOutputs.size} EXTERNAL WORKERS ARE ATTACHED DIRECTLY TO THIS MESSAGE: ${attachedFileNames.joinToString(", ")}")
-        sb.appendLine("CRITICAL RULES:")
-        sb.appendLine("- DO NOT spawn your own internal subagents to redo their work.")
-        sb.appendLine("- Use the attached worker files directly in your workspace right now.")
-        sb.appendLine("- Synthesize and assemble ALL attached worker files + outputs below into the final finished deliverable for: \"$userGoal\".")
-        sb.appendLine()
-        for ((id, text) in workerOutputs) {
-            sb.appendLine("[SENIOR_SWE_${id}_SUMMARY]")
-            sb.appendLine(text.take(1400))
-            sb.appendLine("[/SENIOR_SWE_${id}_SUMMARY]")
-            sb.appendLine()
-        }
-        return sb.toString()
-    }
+        <<<FILE_START:$workerId>>>
+        [Write the complete, unabridged file content here — no placeholders, no truncation]
+        <<<FILE_END:$workerId>>>
+
+        3. End your reply with: [DONE_$workerId]
+    """.trimIndent()
 
     fun isClarificationQuestion(text: String): Boolean {
         val lower = text.lowercase()
         return lower.contains("which cut would you like") ||
-            lower.contains("just need to know how you'd like") ||
+            lower.contains("want me to quiz you") ||
             lower.contains("what would you like me to do") ||
-            lower.contains("instruction came through empty") ||
-            lower.contains("which option would you prefer") ||
-            lower.contains("tell me specific subreddits") ||
-            lower.contains("how would you like to proceed")
+            lower.contains("came through empty")
     }
 
-    fun isValidWorkerOutput(text: String): Boolean {
-        val t = text.trim()
-        if (t.length < 40) return false
-        val lower = t.lowercase()
-        if (lower.contains("still sending")) return false
-        if (lower == "message" || lower == "idle" || lower == "dispatched to muse cloud.") return false
-        if (lower.startsWith("user goal:") || lower.startsWith("[swarm_bus_dispatch")) return false
-        if (isClarificationQuestion(t)) return false
-        return true
+    fun isValidWorkerOutput(workerId: String, text: String): Boolean {
+        val cleaned = text.trim()
+        if (cleaned.length < 60) return false
+        if (cleaned.contains("Still sending") || cleaned.contains("is warming up")) return false
+        if (isClarificationQuestion(cleaned)) return false
+        return cleaned.contains("[DONE_$workerId]") ||
+            cleaned.contains("<<<FILE_END:$workerId>>>") ||
+            cleaned.length > 250
+    }
+
+    fun extractDeepContent(workerId: String, domDelta: String, fetchedFileText: String?): WorkerDeliverable {
+        val markerRegex = Regex("<<<FILE_START:$workerId>>>([\\s\\S]*?)<<<FILE_END:$workerId>>>")
+        val extractedFromMarker = markerRegex.find(domDelta)?.groupValues?.get(1)?.trim()
+
+        val bestContent = when {
+            !fetchedFileText.isNullOrBlank() && fetchedFileText.length > 100 -> fetchedFileText.trim()
+            !extractedFromMarker.isNullOrBlank() -> extractedFromMarker
+            else -> domDelta
+                .substringAfter("End your reply with: [DONE_$workerId]", domDelta)
+                .replace("[DONE_$workerId]", "")
+                .trim()
+        }
+
+        val words = bestContent.split(Regex("\\s+")).count { it.isNotBlank() }
+        val hash = bestContent.hashCode().toUInt().toString(16).padStart(8, '0')
+
+        return WorkerDeliverable(
+            workerId = workerId,
+            fileName = "${workerId}_audited_payload.md",
+            rawContent = bestContent,
+            wordCount = words,
+            checksum = hash
+        )
+    }
+
+    fun buildPrincipalAuditPrompt(
+        runId: String,
+        masterGoal: String,
+        deliverables: List<WorkerDeliverable>
+    ): String {
+        val manifest = deliverables.joinToString("\n") {
+            "- ${it.workerId} | File: ${it.fileName} | Words: ${it.wordCount} | Checksum: ${it.checksum}"
+        }
+
+        val bundledPayloads = deliverables.joinToString("\n\n") { d ->
+            """
+            ==================================================
+            [AUDIT_TARGET :: ${d.workerId} :: ${d.fileName} (${d.wordCount} words)]
+            ==================================================
+            ${d.rawContent}
+            [/AUDIT_TARGET :: ${d.workerId}]
+            """.trimIndent()
+        }
+
+        return """
+            [PRINCIPAL_ARCHITECT_DEEP_AUDIT :: RUN_ID:$runId]
+            You are MAIN_30B (Principal Staff Software Architect & Chief Auditor).
+            Master Goal: $masterGoal
+
+            INCOMING INTERCONNECTED WORKER FILES (${deliverables.size} verified payloads):
+            $manifest
+
+            MANDATORY AUDIT & ASSEMBLY PROTOCOL:
+            1. AUDIT EVERY FILE: Inspect the full text inside every [AUDIT_TARGET] block below. Verify accuracy, completeness, and remove duplicates.
+            2. AUDIT REPORT TABLE: First output a Markdown audit table showing Worker ID, Word Count, Quality Score (1-10), and Audit Fixes applied.
+            3. UNIFIED FINAL DELIVERABLE: Merge all audited worker contents into the final deliverable (and generate the final downloadable file if requested).
+            4. Do NOT spawn your own internal sub-agents—use the audited worker payloads attached and embedded below.
+
+            $bundledPayloads
+        """.trimIndent()
     }
 }
