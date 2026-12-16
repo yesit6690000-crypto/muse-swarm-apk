@@ -4,6 +4,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 enum class AgentStatus {
     IDLE, QUEUED, LOADING, DISPATCHING, RUNNING_IN_CLOUD, NEEDS_LOGIN, ERROR
@@ -13,19 +16,25 @@ data class AgentProfile(
     val id: String,
     val role: String,
     val status: AgentStatus = AgentStatus.IDLE,
-    val note: String = ""
+    val lastOutput: String = ""
+)
+
+data class PipelineLogEntry(
+    val time: String,
+    val agentId: String,
+    val stage: String,
+    val message: String,
+    val isError: Boolean = false
 )
 
 object SwarmState {
     private val initialProfiles: List<AgentProfile> = buildList {
         add(AgentProfile("MAIN_30B", "Supreme Hub (30B)"))
         for (i in 1..27) {
-            val code = "W%02d".format(i)
-            add(AgentProfile(code, "Engineer #$i (1B)"))
+            add(AgentProfile("W%02d".format(i), "Engineer #$i (1B)"))
         }
         for (i in 28..30) {
-            val code = "W%02d".format(i)
-            add(AgentProfile(code, "Reducer #$i (1B)"))
+            add(AgentProfile("W%02d".format(i), "Reducer #$i (1B)"))
         }
     }
 
@@ -35,27 +44,51 @@ object SwarmState {
     private val _isRunning = MutableStateFlow(false)
     val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
 
-    private val _activeLog = MutableStateFlow("Ready. Tap any profile to sign in once, then Fire Swarm.")
-    val activeLog: StateFlow<String> = _activeLog.asStateFlow()
+    private val _activeBanner = MutableStateFlow("Ready. Tap any profile to log in once, then Fire Swarm.")
+    val activeBanner: StateFlow<String> = _activeBanner.asStateFlow()
+
+    private val _logs = MutableStateFlow<List<PipelineLogEntry>>(emptyList())
+    val logs: StateFlow<List<PipelineLogEntry>> = _logs.asStateFlow()
+
+    private val _hybridRelayUrl = MutableStateFlow("")
+    val hybridRelayUrl: StateFlow<String> = _hybridRelayUrl.asStateFlow()
+
+    fun setHybridRelayUrl(url: String) {
+        _hybridRelayUrl.value = url.trim()
+    }
 
     fun setRunning(running: Boolean) {
         _isRunning.value = running
     }
 
-    fun log(msg: String) {
-        _activeLog.value = msg
+    fun banner(msg: String) {
+        _activeBanner.value = msg
     }
 
-    fun updateStatus(id: String, status: AgentStatus, note: String = "") {
+    fun addLog(agentId: String, stage: String, message: String, isError: Boolean = false) {
+        val ts = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
+        _logs.update { current ->
+            listOf(PipelineLogEntry(ts, agentId, stage, message, isError)) + current.take(149)
+        }
+    }
+
+    fun updateStatus(id: String, status: AgentStatus, outputPreview: String = "") {
         _profiles.update { list ->
-            list.map { if (it.id == id) it.copy(status = status, note = note) else it }
+            list.map {
+                if (it.id == id) {
+                    it.copy(
+                        status = status,
+                        lastOutput = if (outputPreview.isNotBlank()) outputPreview else it.lastOutput
+                    )
+                } else it
+            }
         }
     }
 
     fun resetBatch(ids: List<String>) {
         val set = ids.toSet()
         _profiles.update { list ->
-            list.map { if (it.id in set) it.copy(status = AgentStatus.QUEUED, note = "") else it }
+            list.map { if (it.id in set) it.copy(status = AgentStatus.QUEUED) else it }
         }
     }
 }
