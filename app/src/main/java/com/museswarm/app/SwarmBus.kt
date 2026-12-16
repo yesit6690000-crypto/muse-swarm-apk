@@ -1,5 +1,7 @@
 package com.museswarm.app
 
+import java.security.MessageDigest
+
 object SwarmBus {
 
     data class WorkerDeliverable(
@@ -9,6 +11,11 @@ object SwarmBus {
         val wordCount: Int,
         val checksum: String
     )
+
+    fun sha256(input: String): String {
+        val bytes = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
+        return bytes.joinToString("") { "%02x".format(it) }.take(12)
+    }
 
     fun buildPlannerPrompt(runId: String, userGoal: String, workerIds: List<String>): String {
         val idList = workerIds.joinToString(", ")
@@ -30,7 +37,8 @@ object SwarmBus {
     fun parseWorkerTasks(plannerOutput: String, workerIds: List<String>, fallbackGoal: String): Map<String, String> {
         val result = linkedMapOf<String, String>()
         for (id in workerIds) {
-            val regex = Regex("@@@$id\\s*([\\s\\S]*?)@@@END")
+            val escaped = Regex.escape(id)
+            val regex = Regex("@@@$escaped\\s*([\\s\\S]*?)@@@END")
             val match = regex.findAll(plannerOutput).lastOrNull()?.groupValues?.get(1)?.trim()
             result[id] = if (!match.isNullOrBlank() && match.length > 15) {
                 match
@@ -54,7 +62,7 @@ object SwarmBus {
 
         STRICT EXECUTION & INTERCONNECT RULES:
         1. Complete your sub-task independently right now. Do NOT ask questions or wait for other workers.
-        2. Generate your requested file(s) AND output the FULL raw text content inside the exact markers below so Principal Architect (MAIN_30B) can audit every line:
+        2. Output the FULL raw text content inside the exact markers below so Principal Architect (MAIN_30B) can audit every line:
 
         <<<FILE_START:$workerId>>>
         [Write the complete, unabridged file content here — no placeholders, no truncation]
@@ -82,7 +90,8 @@ object SwarmBus {
     }
 
     fun extractDeepContent(workerId: String, domDelta: String, fetchedFileText: String?): WorkerDeliverable {
-        val markerRegex = Regex("<<<FILE_START:$workerId>>>([\\s\\S]*?)<<<FILE_END:$workerId>>>")
+        val escaped = Regex.escape(workerId)
+        val markerRegex = Regex("<<<FILE_START:$escaped>>>([\\s\\S]*?)<<<FILE_END:$escaped>>>")
         val extractedFromMarker = markerRegex.find(domDelta)?.groupValues?.get(1)?.trim()
 
         val bestContent = when {
@@ -95,14 +104,12 @@ object SwarmBus {
         }
 
         val words = bestContent.split(Regex("\\s+")).count { it.isNotBlank() }
-        val hash = bestContent.hashCode().toUInt().toString(16).padStart(8, '0')
-
         return WorkerDeliverable(
             workerId = workerId,
             fileName = "${workerId}_audited_payload.md",
             rawContent = bestContent,
             wordCount = words,
-            checksum = hash
+            checksum = sha256(bestContent)
         )
     }
 
@@ -112,7 +119,7 @@ object SwarmBus {
         deliverables: List<WorkerDeliverable>
     ): String {
         val manifest = deliverables.joinToString("\n") {
-            "- ${it.workerId} | File: ${it.fileName} | Words: ${it.wordCount} | Checksum: ${it.checksum}"
+            "- ${it.workerId} | File: ${it.fileName} | Words: ${it.wordCount} | SHA256: ${it.checksum}"
         }
 
         val bundledPayloads = deliverables.joinToString("\n\n") { d ->
@@ -134,25 +141,12 @@ object SwarmBus {
             $manifest
 
             MANDATORY AUDIT & ASSEMBLY PROTOCOL:
-            1. AUDIT EVERY FILE: Inspect the full text inside every [AUDIT_TARGET] block below. Verify accuracy, completeness, and remove duplicates.
+            1. AUDIT EVERY FILE: Inspect every [AUDIT_TARGET] block below and attached files. Verify accuracy, deduplicate, and fix gaps.
             2. AUDIT REPORT TABLE: First output a Markdown audit table showing Worker ID, Word Count, Quality Score (1-10), and Audit Fixes applied.
-            3. UNIFIED FINAL DELIVERABLE: Merge all audited worker contents into the final deliverable (and generate the final downloadable file if requested).
+            3. UNIFIED FINAL DELIVERABLE: Merge all audited worker contents into the final deliverable.
             4. Do NOT spawn your own internal sub-agents—use the audited worker payloads attached and embedded below.
 
             $bundledPayloads
         """.trimIndent()
-    }
-
-    // Backwards-compatible wrapper so SwarmForegroundService always compiles cleanly
-    fun buildFinalSynthesisPrompt(
-        runId: String,
-        masterGoal: String,
-        workerOutputs: Map<String, String>,
-        attachedFileNames: List<String> = emptyList()
-    ): String {
-        val deliverables = workerOutputs.map { (id, text) ->
-            extractDeepContent(id, text, null)
-        }
-        return buildPrincipalAuditPrompt(runId, masterGoal, deliverables)
     }
 }

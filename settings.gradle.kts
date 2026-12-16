@@ -12,5 +12,5 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "MuseSwarmApp"
+rootProject.name = "MuseSwarm"
 include(":app")
