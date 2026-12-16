@@ -11,11 +11,13 @@ import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 
 object WebViewConfigurator {
-    private const val CHROME_MOBILE_UA =
+    const val CHROME_MOBILE_UA =
         "Mozilla/5.0 (Linux; Android 15; Pixel 9 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+    const val CHROME_DESKTOP_UA =
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
     @SuppressLint("SetJavaScriptEnabled")
-    fun configureForMuse(webView: WebView, profileId: String) {
+    fun configureForMuse(webView: WebView, profileId: String, desktopMode: Boolean = false) {
         if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
             ProfileStore.getInstance().getOrCreateProfile(profileId)
             WebViewCompat.setProfile(webView, profileId)
@@ -35,6 +37,11 @@ object WebViewConfigurator {
             javaScriptEnabled = true
             domStorageEnabled = true
             databaseEnabled = true
+            useWideViewPort = true
+            loadWithOverviewMode = true
+            setSupportZoom(true)
+            builtInZoomControls = true
+            displayZoomControls = false
             allowFileAccess = true
             allowContentAccess = true
             javaScriptCanOpenWindowsAutomatically = true
@@ -42,7 +49,7 @@ object WebViewConfigurator {
             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
             cacheMode = WebSettings.LOAD_DEFAULT
             mediaPlaybackRequiresUserGesture = false
-            userAgentString = CHROME_MOBILE_UA
+            userAgentString = if (desktopMode) CHROME_DESKTOP_UA else CHROME_MOBILE_UA
         }
     }
 }

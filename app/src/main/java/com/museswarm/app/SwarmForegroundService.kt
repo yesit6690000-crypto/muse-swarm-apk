@@ -173,8 +173,13 @@ class SwarmForegroundService : Service() {
             WebViewConfigurator.configureForMuse(webView, profileId)
             webView.webChromeClient = object : WebChromeClient() {
                 override fun onConsoleMessage(cm: ConsoleMessage?): Boolean {
-                    if (cm?.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
-                        SwarmState.addLog(profileId, "JS_ERR", cm.message(), isError = true)
+                    val msg = cm?.message() ?: ""
+                    val isNoise = msg.contains("Content Security Policy", true) ||
+                        msg.contains("pagead", true) ||
+                        msg.contains("adsctp", true) ||
+                        msg.contains("doubleclick", true)
+                    if (cm?.messageLevel() == ConsoleMessage.MessageLevel.ERROR && !isNoise) {
+                        SwarmState.addLog(profileId, "JS_ERR", msg, isError = true)
                     }
                     return true
                 }

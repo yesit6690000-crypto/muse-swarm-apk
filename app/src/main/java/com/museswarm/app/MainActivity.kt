@@ -574,6 +574,14 @@ fun ProfileBrowserScreen(profileId: String, onClose: () -> Unit) {
                     label = { Text(label, fontSize = 11.sp) }
                 )
             }
+            AssistChip(
+                onClick = {
+                    val isDesk = webViewRef?.settings?.userAgentString == WebViewConfigurator.CHROME_DESKTOP_UA
+                    webViewRef?.settings?.userAgentString = if (isDesk) WebViewConfigurator.CHROME_MOBILE_UA else WebViewConfigurator.CHROME_DESKTOP_UA
+                    webViewRef?.reload()
+                },
+                label = { Text("Desktop UA", fontSize = 11.sp) }
+            )
         }
 
         if (isLoading) {
@@ -611,8 +619,13 @@ fun ProfileBrowserScreen(profileId: String, onClose: () -> Unit) {
                         }
 
                         override fun onConsoleMessage(cm: ConsoleMessage?): Boolean {
-                            if (cm?.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
-                                SwarmState.addLog(profileId, "WEB_JS", cm.message(), isError = true)
+                            val msg = cm?.message() ?: ""
+                            val isNoise = msg.contains("Content Security Policy", true) ||
+                                msg.contains("pagead", true) ||
+                                msg.contains("adsctp", true) ||
+                                msg.contains("doubleclick", true)
+                            if (cm?.messageLevel() == ConsoleMessage.MessageLevel.ERROR && !isNoise) {
+                                SwarmState.addLog(profileId, "WEB_JS", msg, isError = true)
                             }
                             return true
                         }
