@@ -21,7 +21,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -60,7 +63,7 @@ class SwarmForegroundService : Service() {
         val targetIds = intent?.getStringArrayListExtra(EXTRA_IDS) ?: arrayListOf()
         val relayUrl = SwarmState.hybridRelayUrl.value
 
-        startForeground(NOTIF_ID, buildNotification("MuseSwarm v7 SwarmBus active..."))
+        startForeground(NOTIF_ID, buildNotification("MuseSwarm v9 Principal Bus active..."))
         acquireWakeLock()
 
         activeJob?.cancel()
@@ -102,14 +105,14 @@ class SwarmForegroundService : Service() {
         SwarmState.resetBatch(readyWorkerIds)
 
         // PHASE 1: MAIN_30B Orchestrator Plan via SwarmBus
-        SwarmState.updateStatus("MAIN_30B", AgentStatus.PLANNING, progress = 15, shortNotice = "Connecting...")
-        SwarmState.banner("Phase 1: MAIN_30B planning sub-tasks for ${readyWorkerIds.size} workers...")
+        SwarmState.updateStatus("MAIN_30B", AgentStatus.PLANNING, progress = 15, shortNotice = "Hydrating...")
+        SwarmState.banner("Phase 1: MAIN_30B splitting task for ${readyWorkerIds.size} parallel workers...")
         updateNotif("MAIN_30B planning...")
 
         val attachmentNames = SwarmState.attachments.value.map { it.displayName }
         val plannerPrompt = SwarmBus.buildPlannerPrompt(userGoal, readyWorkerIds, attachmentNames)
 
-        SwarmState.updateStatus("MAIN_30B", AgentStatus.PLANNING, progress = 35, shortNotice = "Splitting tasks...")
+        SwarmState.updateStatus("MAIN_30B", AgentStatus.PLANNING, progress = 35, shortNotice = "Splitting...")
         val planReply = sendAndWaitForDelta(
             profileId = "MAIN_30B",
             prompt = plannerPrompt,
@@ -131,22 +134,29 @@ class SwarmForegroundService : Service() {
         val encodedAttachments = encodeAttachmentsForJs()
         val roleMap = SwarmState.profiles.value.associate { it.id to it.role }
 
-        // PHASE 2: Dispatch self-contained SwarmBus envelopes to READY workers
+        // PHASE 2: Concurrent Batched Dispatch (3 workers at a time -> ~3x faster!)
         val activeWorkers = mutableListOf<String>()
-        for ((idx, workerId) in readyWorkerIds.withIndex()) {
-            val subTask = taskMap[workerId] ?: "Execute part ${idx + 1}/${readyWorkerIds.size} of: $userGoal"
-            val envelope = SwarmBus.buildWorkerEnvelope(
-                workerId = workerId,
-                workerRole = roleMap[workerId] ?: "Worker",
-                masterGoal = userGoal,
-                assignedSubTask = subTask,
-                totalWorkers = readyWorkerIds.size
-            )
-            SwarmState.banner("Phase 2 [${idx + 1}/${readyWorkerIds.size}]: Dispatching to $workerId...")
-            updateNotif("Dispatching $workerId (${idx + 1}/${readyWorkerIds.size})")
-            val ok = dispatchWorkerTask(workerId, subTask, envelope, encodedAttachments)
-            if (ok) activeWorkers.add(workerId)
-            delay(1800L)
+        val batches = readyWorkerIds.chunked(3)
+        for ((bIdx, batch) in batches.withIndex()) {
+            SwarmState.banner("Phase 2 [Batch ${bIdx + 1}/${batches.size}]: Dispatching ${batch.joinToString(", ")} in parallel...")
+            updateNotif("Dispatching ${batch.joinToString(", ")}")
+            val results = coroutineScope {
+                batch.map { workerId ->
+                    async {
+                        val subTask = taskMap[workerId] ?: "Execute independent part for: $userGoal"
+                        val envelope = SwarmBus.buildWorkerEnvelope(
+                            workerId = workerId,
+                            workerRole = roleMap[workerId] ?: "Worker",
+                            masterGoal = userGoal,
+                            assignedSubTask = subTask,
+                            totalWorkers = readyWorkerIds.size
+                        )
+                        val ok = dispatchWorkerTask(workerId, subTask, envelope, encodedAttachments)
+                        workerId to ok
+                    }
+                }.awaitAll()
+            }
+            results.filter { it.second }.forEach { activeWorkers.add(it.first) }
         }
 
         if (activeWorkers.isEmpty()) {
@@ -171,42 +181,42 @@ class SwarmForegroundService : Service() {
             if (pending.isEmpty()) break
             SwarmState.banner("SwarmBus monitoring ${pending.size} workers (round $round/$maxRounds)...")
             updateNotif("Monitoring ${pending.size} workers...")
-            delay(10000L)
+            delay(9000L)
 
-            val snapshotList = pending.toList()
-            for (workerId in snapshotList) {
-                val status = checkWorkerCloudStatus(workerId, allowAutoClick = workerId !in autoResolvedOnce)
-                if (status.autoClicked) {
-                    autoResolvedOnce.add(workerId)
-                    SwarmState.updateStatus(
-                        workerId,
-                        AgentStatus.RUNNING_IN_CLOUD,
-                        progress = 72,
-                        shortNotice = "Auto-confirmed..."
-                    )
-                    SwarmState.addLog(workerId, "AUTO_CONFIRM", "Auto-selected Muse option card so worker proceeds.")
-                } else if (status.isDone && SwarmBus.isValidWorkerOutput(status.preview)) {
-                    pending.remove(workerId)
-                    SwarmState.updateStatus(
-                        workerId,
-                        AgentStatus.DONE,
-                        outputPreview = status.preview,
-                        progress = 100,
-                        shortNotice = "Done ✓"
-                    )
-                    SwarmState.addLog(workerId, "DONE 100%", status.notice)
-                } else {
-                    val nextPct = ((progressMap[workerId] ?: 65) + 3).coerceAtMost(94)
-                    progressMap[workerId] = nextPct
-                    SwarmState.updateStatus(
-                        workerId,
-                        AgentStatus.RUNNING_IN_CLOUD,
-                        outputPreview = status.preview,
-                        progress = nextPct,
-                        shortNotice = status.notice
-                    )
+            val batches = pending.toList().chunked(3)
+            for (batch in batches) {
+                val polled = coroutineScope {
+                    batch.map { workerId ->
+                        async { workerId to checkWorkerCloudStatus(workerId, allowAutoClick = workerId !in autoResolvedOnce) }
+                    }.awaitAll()
                 }
-                delay(700L)
+                for ((workerId, status) in polled) {
+                    if (status.autoClicked) {
+                        autoResolvedOnce.add(workerId)
+                        SwarmState.updateStatus(workerId, AgentStatus.RUNNING_IN_CLOUD, progress = 72, shortNotice = "Auto-confirmed...")
+                        SwarmState.addLog(workerId, "AUTO_CONFIRM", "Auto-selected Muse option card.")
+                    } else if (status.isDone && SwarmBus.isValidWorkerOutput(status.preview)) {
+                        pending.remove(workerId)
+                        SwarmState.updateStatus(
+                            workerId,
+                            AgentStatus.DONE,
+                            outputPreview = status.preview,
+                            progress = 100,
+                            shortNotice = "Done ✓"
+                        )
+                        SwarmState.addLog(workerId, "DONE 100%", status.notice)
+                    } else {
+                        val nextPct = ((progressMap[workerId] ?: 65) + 4).coerceAtMost(94)
+                        progressMap[workerId] = nextPct
+                        SwarmState.updateStatus(
+                            workerId,
+                            AgentStatus.RUNNING_IN_CLOUD,
+                            outputPreview = status.preview,
+                            progress = nextPct,
+                            shortNotice = status.notice
+                        )
+                    }
+                }
             }
         }
     }
@@ -224,7 +234,7 @@ class SwarmForegroundService : Service() {
             WebViewConfigurator.configureForMuse(webView, profileId)
             val loaded = loadUrlAndWait(webView, "https://muse.ai")
             if (!loaded) return CloudPollResult(false, "Reconnecting...", "")
-            delay(3200L)
+            waitForComposerReady(webView, maxWaitMs = 12000L)
 
             val raw = evalJs(
                 webView,
@@ -246,13 +256,14 @@ class SwarmForegroundService : Service() {
                     const afterDispatch = idx >= 0 ? text.slice(idx + marker.length) : text.slice(-1400);
                     const links = Array.from(document.querySelectorAll('a[href]'))
                         .map(a => a.href)
-                        .filter(h => h.includes('download') || h.includes('blob') || h.includes('asset') || h.includes('file'));
+                        .filter(h => h.includes('download') || h.includes('blob') || h.includes('asset') || h.includes('file') || h.includes('.epub') || h.includes('.pdf'));
                     const isWorking = stopBtn || (activeHint !== '' && links.length === 0);
                     const tail = afterDispatch.slice(-1400) + (links.length ? '\nDownload Links: ' + links.slice(-3).join(', ') : '');
                     return JSON.stringify({
                         working: isWorking,
                         hint: activeHint || (links.length ? 'File ready ✓' : 'Processing...'),
-                        preview: tail
+                        preview: tail,
+                        links: links.slice(-5)
                     });
                 })();
                 """.trimIndent()
@@ -261,6 +272,11 @@ class SwarmForegroundService : Service() {
             val working = obj.optBoolean("working", true)
             val hint = obj.optString("hint", "Working...")
             val preview = obj.optString("preview", "")
+            val linksArr = obj.optJSONArray("links")
+            if (linksArr != null) {
+                val urls = (0 until linksArr.length()).mapNotNull { linksArr.optString(it).takeIf { u -> u.isNotBlank() } }
+                SwarmState.addDeliverableLinks(profileId, urls)
+            }
 
             if (allowAutoClick && SwarmBus.isClarificationQuestion(preview)) {
                 val clicked = evalJs(
@@ -281,7 +297,7 @@ class SwarmForegroundService : Service() {
                     """.trimIndent()
                 )
                 if (clicked.contains("CLICKED_CARD")) {
-                    delay(2000L)
+                    delay(1800L)
                     CookieManager.getInstance().flush()
                     return CloudPollResult(false, "Auto-selected ✓", preview, autoClicked = true)
                 }
@@ -312,19 +328,27 @@ class SwarmForegroundService : Service() {
         SwarmState.updateStatus("MAIN_30B", AgentStatus.PLANNING, progress = 75, shortNotice = "Collecting...")
         val verifiedOutputs = linkedMapOf<String, String>()
 
-        for ((idx, workerId) in workerIds.withIndex()) {
-            SwarmState.banner("SwarmBus collecting [${idx + 1}/${workerIds.size}] from $workerId -> MAIN_30B...")
-            updateNotif("Collecting $workerId...")
-            SwarmState.updateStatus(workerId, AgentStatus.RUNNING_IN_CLOUD, progress = 96, shortNotice = "Sending...")
-            val output = scrapeLatestOutput(workerId)
-            if (SwarmBus.isValidWorkerOutput(output)) {
-                verifiedOutputs[workerId] = output
-                SwarmState.updateStatus(workerId, AgentStatus.COLLECTED, output, progress = 100, shortNotice = "Collected ✓")
-                SwarmState.addLog(workerId, "COLLECTED ✓", output.take(180))
-            } else {
-                SwarmState.updateStatus(workerId, AgentStatus.DONE, output, progress = 100, shortNotice = "Done ✓")
+        val batches = workerIds.chunked(3)
+        for (batch in batches) {
+            SwarmState.banner("SwarmBus collecting ${batch.joinToString(", ")} -> MAIN_30B...")
+            updateNotif("Collecting ${batch.joinToString(", ")}...")
+            val scrapedList = coroutineScope {
+                batch.map { workerId ->
+                    async {
+                        SwarmState.updateStatus(workerId, AgentStatus.RUNNING_IN_CLOUD, progress = 96, shortNotice = "Sending...")
+                        workerId to scrapeLatestOutput(workerId)
+                    }
+                }.awaitAll()
             }
-            delay(900L)
+            for ((workerId, output) in scrapedList) {
+                if (SwarmBus.isValidWorkerOutput(output)) {
+                    verifiedOutputs[workerId] = output
+                    SwarmState.updateStatus(workerId, AgentStatus.COLLECTED, output, progress = 100, shortNotice = "Collected ✓")
+                    SwarmState.addLog(workerId, "COLLECTED ✓", output.take(180))
+                } else {
+                    SwarmState.updateStatus(workerId, AgentStatus.DONE, output, progress = 100, shortNotice = "Done ✓")
+                }
+            }
         }
 
         if (verifiedOutputs.isEmpty()) {
@@ -341,13 +365,13 @@ class SwarmForegroundService : Service() {
             profileId = "MAIN_30B",
             prompt = masterPayload,
             encodedAttachmentsJson = "[]",
-            maxWaitMs = 35000L,
+            maxWaitMs = 40000L,
             waitUntilComplete = true
         )
         if (finalResp != null) {
             SwarmState.updateStatus("MAIN_30B", AgentStatus.COLLECTED, finalResp, progress = 100, shortNotice = "Merged ✓")
-            SwarmState.addLog("MAIN_30B", "FINAL_MERGE ✓", "SwarmBus synthesized ${verifiedOutputs.size} worker outputs into MAIN_30B.")
-            SwarmState.banner("100% Complete ✓ Open MAIN_30B tile for your final result!")
+            SwarmState.addLog("MAIN_30B", "FINAL_MERGE ✓", "SwarmBus synthesized ${verifiedOutputs.size} outputs into MAIN_30B.")
+            SwarmState.banner("100% Complete ✓ Open MAIN_30B or Outputs tab for your file!")
         }
     }
 
@@ -357,16 +381,24 @@ class SwarmForegroundService : Service() {
         envelopePrompt: String,
         encodedAttachmentsJson: String
     ): Boolean {
-        SwarmState.updateStatus(workerId, AgentStatus.LOADING, assignedTask = subTaskDisplay, progress = 20, shortNotice = "Loading...")
+        SwarmState.updateStatus(workerId, AgentStatus.LOADING, assignedTask = subTaskDisplay, progress = 20, shortNotice = "Hydrating...")
         SwarmState.addLog(workerId, "ASSIGNED", subTaskDisplay.take(160))
         SwarmState.updateStatus(workerId, AgentStatus.DISPATCHING, progress = 45, shortNotice = "Sending task...")
-        val resp = sendAndWaitForDelta(
-            profileId = workerId,
-            prompt = envelopePrompt,
-            encodedAttachmentsJson = encodedAttachmentsJson,
-            maxWaitMs = 9000L,
-            waitUntilComplete = false
-        )
+        var resp: String? = null
+        for (attempt in 1..2) {
+            resp = sendAndWaitForDelta(
+                profileId = workerId,
+                prompt = envelopePrompt,
+                encodedAttachmentsJson = encodedAttachmentsJson,
+                maxWaitMs = 10000L,
+                waitUntilComplete = false
+            )
+            if (resp != null) break
+            if (attempt == 1) {
+                SwarmState.updateStatus(workerId, AgentStatus.LOADING, progress = 25, shortNotice = "Retrying...")
+                delay(1500L)
+            }
+        }
         return if (resp == null) {
             SwarmState.markLoggedIn(applicationContext, workerId, false)
             SwarmState.updateStatus(workerId, AgentStatus.NEEDS_LOGIN, "Session expired", progress = 0, shortNotice = "Sign in")
@@ -377,6 +409,25 @@ class SwarmForegroundService : Service() {
             SwarmState.addLog(workerId, "ACTIVE 65%", "SwarmBus envelope delivered.")
             true
         }
+    }
+
+    /**
+     * Polls every 400ms until Muse's React SPA has hydrated the composer <textarea> or contenteditable.
+     */
+    private suspend fun waitForComposerReady(webView: WebView, maxWaitMs: Long = 15000L): Boolean {
+        val start = System.currentTimeMillis()
+        while (System.currentTimeMillis() - start < maxWaitMs) {
+            val ready = evalJs(
+                webView,
+                "(function(){ return !!document.querySelector('textarea, [contenteditable=\"true\"], input[type=\"text\"]'); })();"
+            )
+            if (ready.contains("true")) {
+                delay(600L)
+                return true
+            }
+            delay(400L)
+        }
+        return false
     }
 
     private suspend fun sendAndWaitForDelta(
@@ -401,8 +452,14 @@ class SwarmForegroundService : Service() {
 
             val loaded = loadUrlAndWait(webView, "https://muse.ai")
             if (!loaded) return null
-            delay(3800L)
 
+            val composerReady = waitForComposerReady(webView, maxWaitMs = 15000L)
+            if (!composerReady) return null
+
+            if (SwarmState.freshThreadMode.value) {
+                evalJs(webView, "(function(){ const b = document.querySelector('button[aria-label*=\"New\"], a[href=\"/\"]'); if (b) b.click(); })();")
+                delay(900L)
+            }
             val preLenStr = evalJs(webView, "(function(){ return (document.body ? document.body.innerText.length : 0); })();")
             val preLen = preLenStr.trim().toIntOrNull() ?: 0
 
@@ -441,7 +498,7 @@ class SwarmForegroundService : Service() {
                         const btn = document.querySelector('button[type="submit"], button[aria-label*="Send"], button[aria-label*="send"]');
                         if (btn) btn.click();
                         else box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true }));
-                    }, files.length > 0 ? 1200 : 400);
+                    }, files.length > 0 ? 1200 : 350);
                     return 'SENT';
                 })();
             """.trimIndent()
@@ -449,7 +506,7 @@ class SwarmForegroundService : Service() {
             val res = evalJs(webView, injectScript)
             if (res.contains("NO_COMPOSER")) return null
 
-            delay(2500L)
+            delay(2000L)
             val promptSignature = prompt.lines().lastOrNull { it.isNotBlank() }?.take(60) ?: ""
             val sigQuoted = JSONObject.quote(promptSignature)
 
@@ -459,7 +516,7 @@ class SwarmForegroundService : Service() {
             val startTime = System.currentTimeMillis()
 
             while (System.currentTimeMillis() - startTime < maxWaitMs) {
-                delay(2500L)
+                delay(2200L)
                 val pollRaw = evalJs(
                     webView,
                     """
@@ -472,7 +529,10 @@ class SwarmForegroundService : Service() {
                             if (sigIdx >= 0) delta = delta.slice(sigIdx + sig.length);
                         }
                         const stopBtn = !!document.querySelector('button[aria-label*="Stop"], button[aria-label*="stop"], button svg rect');
-                        return JSON.stringify({ stop: stopBtn, delta: delta.trim() });
+                        const links = Array.from(document.querySelectorAll('a[href]'))
+                            .map(a => a.href)
+                            .filter(h => h.includes('download') || h.includes('blob') || h.includes('asset') || h.includes('file') || h.includes('.epub') || h.includes('.pdf'));
+                        return JSON.stringify({ stop: stopBtn, delta: delta.trim(), links: links.slice(-5) });
                     })();
                     """.trimIndent()
                 )
@@ -480,6 +540,11 @@ class SwarmForegroundService : Service() {
                     val obj = JSONObject(unquoteJsString(pollRaw))
                     latestDelta = obj.optString("delta", "")
                     val isStopping = obj.optBoolean("stop", false)
+                    val linksArr = obj.optJSONArray("links")
+                    if (linksArr != null) {
+                        val urls = (0 until linksArr.length()).mapNotNull { linksArr.optString(it).takeIf { u -> u.isNotBlank() } }
+                        SwarmState.addDeliverableLinks(profileId, urls)
+                    }
                     if (!waitUntilComplete && latestDelta.isNotBlank()) break
                     if (waitUntilComplete && !isStopping && latestDelta.length > 40) {
                         if (latestDelta == previousDelta) {
@@ -509,25 +574,36 @@ class SwarmForegroundService : Service() {
             WebViewConfigurator.configureForMuse(webView, profileId)
             val loaded = loadUrlAndWait(webView, "https://muse.ai")
             if (!loaded) return ""
-            delay(3500L)
+            waitForComposerReady(webView, maxWaitMs = 12000L)
             val scraped = evalJs(
                 webView,
                 """
                 (function() {
                     const links = Array.from(document.querySelectorAll('a[href]'))
                         .map(a => a.href)
-                        .filter(h => h.includes('download') || h.includes('blob') || h.includes('asset') || h.includes('file'))
+                        .filter(h => h.includes('download') || h.includes('blob') || h.includes('asset') || h.includes('file') || h.includes('.epub') || h.includes('.pdf'))
                         .slice(-5);
                     const full = document.body ? document.body.innerText : '';
                     const marker = 'End your completed reply with:';
                     const idx = full.lastIndexOf(marker);
                     let reply = idx >= 0 ? full.slice(idx + marker.length) : full.slice(-1400);
                     reply = reply.replace(/\[DONE_W\d+\]/g, '').trim();
-                    return reply.slice(-1500) + (links.length ? '\nDownload Links: ' + links.join(', ') : '');
+                    return JSON.stringify({
+                        text: reply.slice(-1500) + (links.length ? '\nDownload Links: ' + links.join(', ') : ''),
+                        links: links
+                    });
                 })();
                 """.trimIndent()
             )
-            return unquoteJsString(scraped)
+            val obj = JSONObject(unquoteJsString(scraped))
+            val linksArr = obj.optJSONArray("links")
+            if (linksArr != null) {
+                val urls = (0 until linksArr.length()).mapNotNull { linksArr.optString(it).takeIf { u -> u.isNotBlank() } }
+                SwarmState.addDeliverableLinks(profileId, urls)
+            }
+            return obj.optString("text", "")
+        } catch (_: Exception) {
+            return ""
         } finally {
             withContext(Dispatchers.Main) {
                 webView.stopLoading()
@@ -664,7 +740,7 @@ class SwarmForegroundService : Service() {
             Notification.Builder(this)
         }
         return builder
-            .setContentTitle("MuseSwarm v7 SwarmBus")
+            .setContentTitle("MuseSwarm v9 Principal Bus")
             .setContentText(text)
             .setSmallIcon(android.R.drawable.ic_popup_sync)
             .setOngoing(true)

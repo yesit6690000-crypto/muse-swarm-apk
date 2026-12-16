@@ -22,6 +22,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -32,6 +33,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
@@ -39,17 +41,21 @@ import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.RocketLaunch
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
@@ -92,9 +98,9 @@ fun MuseSwarmRoot() {
     }
 
     Scaffold(
-        containerColor = Color(0xFF0F172A),
+        containerColor = Color(0xFF070B14),
         bottomBar = {
-            NavigationBar(containerColor = Color(0xFF1E293B)) {
+            NavigationBar(containerColor = Color(0xFF0F172A)) {
                 NavigationBarItem(
                     selected = selectedTab == 0,
                     onClick = { selectedTab = 0 },
@@ -137,6 +143,7 @@ fun SwarmGridTab(onOpenProfile: (String) -> Unit) {
     val isRunning by SwarmState.isRunning.collectAsState()
     val activeBanner by SwarmState.activeBanner.collectAsState()
     val attachments by SwarmState.attachments.collectAsState()
+    val links by SwarmState.deliverableLinks.collectAsState()
 
     var commandText by remember { mutableStateOf("") }
     val readyWorkers = profiles.filter { it.id != "MAIN_30B" && it.isLoggedIn }
@@ -183,145 +190,188 @@ fun SwarmGridTab(onOpenProfile: (String) -> Unit) {
             .fillMaxSize()
             .padding(horizontal = 14.dp, vertical = 10.dp)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+        // Cyber-Command Hero Card
+        Surface(
+            color = Color(0xFF111827),
+            shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(1.dp, Color(0xFF1E293B)),
+            modifier = Modifier.fillMaxWidth()
         ) {
-            Column {
-                Text("MuseSwarm v7 · 1+30 (60B)", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                Text(
-                    text = "Ready: $readyWorkersCount/30  ·  Done: $doneWorkersCount/$readyWorkersCount",
-                    color = if (readyWorkersCount > 0) Color(0xFF34D399) else Color(0xFFFBBF24),
-                    fontSize = 12.sp
-                )
-            }
-            if (overallPct > 0) {
-                Surface(
-                    color = if (overallPct == 100) Color(0xFF065F46) else Color(0xFF1E3A8A),
-                    shape = RoundedCornerShape(8.dp)
+            Column(modifier = Modifier.padding(12.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = if (overallPct == 100) "100% ✓" else "$overallPct%",
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 13.sp,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                    )
-                }
-            }
-        }
-
-        if (overallPct > 0) {
-            Spacer(Modifier.height(6.dp))
-            LinearProgressIndicator(
-                progress = { overallPct / 100f },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(6.dp)
-                    .clip(RoundedCornerShape(3.dp)),
-                color = if (overallPct == 100) Color(0xFF34D399) else Color(0xFF38BDF8),
-                trackColor = Color(0xFF1E293B)
-            )
-        }
-
-        Spacer(Modifier.height(8.dp))
-
-        OutlinedTextField(
-            value = commandText,
-            onValueChange = { commandText = it },
-            label = { Text("Command to MAIN_30B (auto-splits to workers)") },
-            modifier = Modifier.fillMaxWidth(),
-            maxLines = 3,
-            trailingIcon = {
-                Row {
-                    IconButton(onClick = { filePicker.launch(arrayOf("*/*")) }) {
-                        Icon(Icons.Default.AttachFile, contentDescription = "Attach File", tint = Color(0xFF93C5FD))
+                    Column {
+                        Text("MuseSwarm v9 · 1+30 Senior SWEs", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            text = "Ready: $readyWorkersCount/30  ·  Done: $doneWorkersCount/$readyWorkersCount  ·  Files: ${links.size}",
+                            color = if (readyWorkersCount > 0) Color(0xFF34D399) else Color(0xFFFBBF24),
+                            fontSize = 11.sp
+                        )
                     }
-                    IconButton(onClick = { imagePicker.launch("image/*") }) {
-                        Icon(Icons.Default.Image, contentDescription = "Attach Image", tint = Color(0xFF34D399))
-                    }
-                    IconButton(onClick = {
-                        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                            putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak your Muse Swarm task...")
+                    if (overallPct > 0) {
+                        Surface(
+                            color = if (overallPct == 100) Color(0xFF065F46) else Color(0xFF1E40AF),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text(
+                                text = if (overallPct == 100) "100% ✓" else "$overallPct%",
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
                         }
-                        try { voiceLauncher.launch(intent) } catch (_: Exception) {}
-                    }) {
-                        Icon(Icons.Default.Mic, contentDescription = "Voice", tint = Color(0xFFFBBF24))
                     }
                 }
-            }
-        )
-
-        if (attachments.isNotEmpty()) {
-            Spacer(Modifier.height(6.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                attachments.forEach { item ->
-                    InputChip(
-                        selected = true,
-                        onClick = { SwarmState.removeAttachment(item.uri) },
-                        label = { Text(item.displayName, maxLines = 1, fontSize = 11.sp) },
-                        trailingIcon = { Icon(Icons.Default.Close, contentDescription = "Remove", modifier = Modifier.size(14.dp)) }
+                if (overallPct > 0) {
+                    Spacer(Modifier.height(8.dp))
+                    LinearProgressIndicator(
+                        progress = { overallPct / 100f },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(3.dp)),
+                        color = if (overallPct == 100) Color(0xFF34D399) else Color(0xFF38BDF8),
+                        trackColor = Color(0xFF1E293B)
                     )
                 }
             }
         }
 
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(10.dp))
 
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            Button(
-                onClick = {
-                    val readyIds = SwarmState.getReadyWorkerIds()
-                    startServiceAction(context, null, commandText.ifBlank { "Run your task" }, readyIds)
-                },
-                enabled = !isRunning && readyWorkersCount > 0,
-                modifier = Modifier.weight(1f)
-            ) {
-                Text("1. Split & Fire ($readyWorkersCount)", fontSize = 12.sp)
-            }
-
-            Button(
-                onClick = {
-                    val readyIds = SwarmState.getReadyWorkerIds()
-                    startServiceAction(
-                        context,
-                        SwarmForegroundService.ACTION_COLLECT_TO_MAIN,
-                        commandText.ifBlank { "Synthesize all outputs" },
-                        readyIds
-                    )
-                },
-                enabled = !isRunning && readyWorkersCount > 0,
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0D9488)),
-                modifier = Modifier.weight(1f)
-            ) {
-                Text("2. Collect -> MAIN", fontSize = 12.sp)
-            }
-        }
-
-        if (isRunning) {
-            Spacer(Modifier.height(6.dp))
-            Button(
-                onClick = {
-                    context.startService(
-                        Intent(context, SwarmForegroundService::class.java).apply {
-                            action = SwarmForegroundService.ACTION_STOP
+        // Muse-Style Multimodal Composer Card
+        Surface(
+            color = Color(0xFF111827),
+            shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(1.dp, Color(0xFF334155)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(10.dp)) {
+                OutlinedTextField(
+                    value = commandText,
+                    onValueChange = { commandText = it },
+                    placeholder = { Text("Give goal to Principal Architect (30B) + 30 Senior SWEs...", fontSize = 13.sp) },
+                    modifier = Modifier.fillMaxWidth(),
+                    maxLines = 3,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = Color(0xFF38BDF8),
+                        unfocusedBorderColor = Color(0xFF1E293B)
+                    ),
+                    trailingIcon = {
+                        Row {
+                            IconButton(onClick = { filePicker.launch(arrayOf("*/*")) }) {
+                                Icon(Icons.Default.AttachFile, contentDescription = "Attach File", tint = Color(0xFF93C5FD))
+                            }
+                            IconButton(onClick = { imagePicker.launch("image/*") }) {
+                                Icon(Icons.Default.Image, contentDescription = "Attach Image", tint = Color(0xFF34D399))
+                            }
+                            IconButton(onClick = {
+                                val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                                    putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak your Muse Swarm task...")
+                                }
+                                try { voiceLauncher.launch(intent) } catch (_: Exception) {}
+                            }) {
+                                Icon(Icons.Default.Mic, contentDescription = "Voice", tint = Color(0xFFFBBF24))
+                            }
                         }
+                    }
+                )
+
+                if (attachments.isNotEmpty()) {
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        attachments.forEach { item ->
+                            InputChip(
+                                selected = true,
+                                onClick = { SwarmState.removeAttachment(item.uri) },
+                                label = { Text(item.displayName, maxLines = 1, fontSize = 11.sp) },
+                                trailingIcon = { Icon(Icons.Default.Close, contentDescription = "Remove", modifier = Modifier.size(14.dp)) }
+                            )
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(8.dp))
+
+                val freshMode by SwarmState.freshThreadMode.collectAsState()
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    FilterChip(
+                        selected = freshMode,
+                        onClick = { SwarmState.setFreshThreadMode(!freshMode) },
+                        label = { Text(if (freshMode) "Fresh Thread: ON" else "Fresh Thread: OFF", fontSize = 11.sp) }
                     )
-                },
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626)),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text("Stop Swarm")
+                    Text("Principal 30B -> 30 Senior SWEs", color = Color(0xFF64748B), fontSize = 10.sp)
+                }
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Button(
+                        onClick = {
+                            val readyIds = SwarmState.getReadyWorkerIds()
+                            startServiceAction(context, null, commandText.ifBlank { "Run your task" }, readyIds)
+                        },
+                        enabled = !isRunning && readyWorkersCount > 0,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2563EB)),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Default.RocketLaunch, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Split & Fire ($readyWorkersCount)", fontSize = 12.sp)
+                    }
+
+                    Button(
+                        onClick = {
+                            val readyIds = SwarmState.getReadyWorkerIds()
+                            startServiceAction(
+                                context,
+                                SwarmForegroundService.ACTION_COLLECT_TO_MAIN,
+                                commandText.ifBlank { "Synthesize all outputs" },
+                                readyIds
+                            )
+                        },
+                        enabled = !isRunning && readyWorkersCount > 0,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0D9488)),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Collect -> MAIN", fontSize = 12.sp)
+                    }
+                }
+
+                if (isRunning) {
+                    Spacer(Modifier.height(6.dp))
+                    Button(
+                        onClick = {
+                            context.startService(
+                                Intent(context, SwarmForegroundService::class.java).apply {
+                                    action = SwarmForegroundService.ACTION_STOP
+                                }
+                            )
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Stop Swarm")
+                    }
+                }
             }
         }
 
         Spacer(Modifier.height(6.dp))
-        Text(activeBanner, color = Color(0xFF94A3B8), fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Text(activeBanner, color = Color(0xFF94A3B8), fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
         Spacer(Modifier.height(8.dp))
 
         LazyVerticalGrid(
@@ -333,81 +383,79 @@ fun SwarmGridTab(onOpenProfile: (String) -> Unit) {
             items(profiles, key = { it.id }) { item ->
                 val isComplete = item.status == AgentStatus.DONE || item.status == AgentStatus.COLLECTED || item.progress == 100
                 val bg = when {
-                    isComplete -> Color(0xFF065F46)
-                    item.status == AgentStatus.RUNNING_IN_CLOUD -> Color(0xFF047857)
-                    item.status == AgentStatus.PLANNING || item.status == AgentStatus.DISPATCHING || item.status == AgentStatus.LOADING -> Color(0xFF1D4ED8)
-                    item.status == AgentStatus.NEEDS_LOGIN || item.status == AgentStatus.ERROR -> Color(0xFF991B1B)
-                    item.isLoggedIn -> Color(0xFF1E3A5F)
-                    else -> Color(0xFF1E293B)
+                    isComplete -> Color(0xFF052E16)
+                    item.status == AgentStatus.RUNNING_IN_CLOUD -> Color(0xFF064E3B)
+                    item.status == AgentStatus.PLANNING || item.status == AgentStatus.DISPATCHING || item.status == AgentStatus.LOADING -> Color(0xFF0F294A)
+                    item.status == AgentStatus.NEEDS_LOGIN || item.status == AgentStatus.ERROR -> Color(0xFF450A0A)
+                    item.isLoggedIn -> Color(0xFF0F172A)
+                    else -> Color(0xFF111827)
                 }
-                Column(
-                    modifier = Modifier
-                        .background(bg, RoundedCornerShape(10.dp))
-                        .clickable { onOpenProfile(item.id) }
-                        .padding(9.dp)
+                val borderCol = when {
+                    isComplete -> Color(0xFF10B981)
+                    item.progress > 0 -> Color(0xFF38BDF8)
+                    item.isLoggedIn -> Color(0xFF334155)
+                    else -> Color(0xFF1F2937)
+                }
+
+                Surface(
+                    color = bg,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, borderCol),
+                    modifier = Modifier.clickable { onOpenProfile(item.id) }
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(item.id, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                        when {
-                            isComplete -> Icon(
-                                Icons.Default.CheckCircle,
-                                contentDescription = "Done",
-                                tint = Color(0xFF6EE7B7),
-                                modifier = Modifier.size(16.dp)
-                            )
-                            item.progress > 0 -> Text(
-                                "${item.progress}%",
-                                color = Color(0xFFBAE6FD),
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            item.isLoggedIn -> Text(
-                                "READY",
-                                color = Color(0xFF34D399),
-                                fontSize = 9.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            else -> Text(
-                                "LOGIN",
-                                color = Color(0xFFFBBF24),
-                                fontSize = 9.sp,
-                                fontWeight = FontWeight.Bold
-                            )
+                    Column(modifier = Modifier.padding(9.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(item.id, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            when {
+                                isComplete -> Icon(
+                                    Icons.Default.CheckCircle,
+                                    contentDescription = "Done",
+                                    tint = Color(0xFF34D399),
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                item.progress > 0 -> Text(
+                                    "${item.progress}%",
+                                    color = Color(0xFF38BDF8),
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                item.isLoggedIn -> Box(
+                                    modifier = Modifier.size(8.dp).background(Color(0xFF34D399), CircleShape)
+                                )
+                                else -> Text("LOGIN", color = Color(0xFFFBBF24), fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                            }
                         }
-                    }
 
-                    Text(item.role, color = Color(0xFFCBD5E1), fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(item.role, color = Color(0xFF94A3B8), fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
 
-                    if (item.progress > 0) {
-                        Spacer(Modifier.height(4.dp))
-                        LinearProgressIndicator(
-                            progress = { item.progress / 100f },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(4.dp)
-                                .clip(RoundedCornerShape(2.dp)),
-                            color = if (isComplete) Color(0xFF6EE7B7) else Color(0xFF38BDF8),
-                            trackColor = Color(0xFF0F172A)
+                        if (item.progress > 0) {
+                            Spacer(Modifier.height(4.dp))
+                            LinearProgressIndicator(
+                                progress = { item.progress / 100f },
+                                modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)),
+                                color = if (isComplete) Color(0xFF34D399) else Color(0xFF38BDF8),
+                                trackColor = Color(0xFF0F172A)
+                            )
+                        } else {
+                            Spacer(Modifier.height(4.dp))
+                        }
+
+                        val noticeText = item.shortNotice.ifBlank {
+                            if (item.isLoggedIn) "Ready" else "Tap to sign in"
+                        }
+                        Text(
+                            text = noticeText,
+                            color = if (isComplete) Color(0xFF6EE7B7) else if (item.isLoggedIn) Color(0xFFE2E8F0) else Color(0xFFFBBF24),
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
-                    } else {
-                        Spacer(Modifier.height(4.dp))
                     }
-
-                    val noticeText = item.shortNotice.ifBlank {
-                        if (item.isLoggedIn) "Ready" else "Tap to sign in"
-                    }
-                    Text(
-                        text = noticeText,
-                        color = if (isComplete) Color(0xFF6EE7B7) else if (item.isLoggedIn) Color(0xFFE2E8F0) else Color(0xFFFBBF24),
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
                 }
             }
         }
@@ -421,7 +469,32 @@ fun LivePipelineTab() {
     val snapshots = profiles.filter { it.lastOutput.isNotBlank() }
 
     Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
-        Text("Live Pipeline & Outputs", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+        val ctx = LocalContext.current
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Live Pipeline & Outputs", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            if (snapshots.isNotEmpty()) {
+                FilledTonalButton(
+                    onClick = {
+                        val report = SwarmState.buildMasterMarkdownReport()
+                        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_SUBJECT, "MuseSwarm Master Report")
+                            putExtra(Intent.EXTRA_TEXT, report)
+                        }
+                        ctx.startActivity(Intent.createChooser(sendIntent, "Export Master Report (.md)"))
+                    },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Icon(Icons.Default.Share, contentDescription = "Export", modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Export .md", fontSize = 11.sp)
+                }
+            }
+        }
         Spacer(Modifier.height(10.dp))
 
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
@@ -430,18 +503,20 @@ fun LivePipelineTab() {
                     Text("Collected Agent Outputs (${snapshots.size})", color = Color(0xFF34D399), fontSize = 14.sp, fontWeight = FontWeight.Bold)
                 }
                 items(snapshots) { agent ->
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(Color(0xFF0F2922), RoundedCornerShape(8.dp))
-                            .padding(10.dp)
+                    Surface(
+                        color = Color(0xFF052E16),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, Color(0xFF065F46)),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("${agent.id} (${agent.progress}% · ${agent.status.name})", color = Color(0xFF34D399), fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                        if (agent.assignedTask.isNotBlank()) {
-                            Text("Task: ${agent.assignedTask}", color = Color(0xFF93C5FD), fontSize = 11.sp)
+                        Column(modifier = Modifier.padding(10.dp)) {
+                            Text("${agent.id} (${agent.progress}% · ${agent.status.name})", color = Color(0xFF34D399), fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            if (agent.assignedTask.isNotBlank()) {
+                                Text("Task: ${agent.assignedTask}", color = Color(0xFF93C5FD), fontSize = 11.sp)
+                            }
+                            Spacer(Modifier.height(4.dp))
+                            Text(agent.lastOutput.take(500), color = Color.White, fontSize = 12.sp)
                         }
-                        Spacer(Modifier.height(4.dp))
-                        Text(agent.lastOutput.take(500), color = Color.White, fontSize = 12.sp)
                     }
                 }
                 item { Spacer(Modifier.height(8.dp)) }
@@ -454,7 +529,7 @@ fun LivePipelineTab() {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(if (log.isError) Color(0xFF450A0A) else Color(0xFF1E293B), RoundedCornerShape(8.dp))
+                        .background(if (log.isError) Color(0xFF450A0A) else Color(0xFF111827), RoundedCornerShape(8.dp))
                         .padding(10.dp)
                 ) {
                     Text(
@@ -474,17 +549,54 @@ fun LivePipelineTab() {
 
 @Composable
 fun GitHubAndHybridTab() {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val relayUrl by SwarmState.hybridRelayUrl.collectAsState()
+    val links by SwarmState.deliverableLinks.collectAsState()
     var repoInput by remember { mutableStateOf("yesit6690000-crypto/muse-swarm") }
     var githubToken by remember { mutableStateOf("") }
     var relayInput by remember { mutableStateOf(relayUrl) }
     var outputFiles by remember { mutableStateOf<List<String>>(emptyList()) }
-    var fetchStatus by remember { mutableStateOf("Enter your shared GitHub repo to inspect outputs/ directly.") }
+    var fetchStatus by remember { mutableStateOf("Tap any extracted file link below or refresh GitHub outputs/.") }
 
     Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
-        Text("Outputs & Hybrid Cloud", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(10.dp))
+        Text("Deliverables & Hybrid Cloud", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(8.dp))
+
+        if (links.isNotEmpty()) {
+            Text("Direct Extracted Files (${links.size})", color = Color(0xFF34D399), fontWeight = FontWeight.Bold, fontSize = 13.sp)
+            Spacer(Modifier.height(6.dp))
+            LazyColumn(
+                modifier = Modifier.heightIn(max = 180.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                items(links) { item ->
+                    Surface(
+                        color = Color(0xFF052E16),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, Color(0xFF10B981)),
+                        modifier = Modifier.fillMaxWidth().clickable {
+                            try {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(item.url)))
+                            } catch (_: Exception) {}
+                        }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Default.Download, contentDescription = null, tint = Color(0xFF34D399), modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("${item.agentId} · ${item.time}", color = Color(0xFF6EE7B7), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                Text(item.url, color = Color.White, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+        }
 
         OutlinedTextField(
             value = repoInput,
@@ -520,7 +632,7 @@ fun GitHubAndHybridTab() {
         Spacer(Modifier.height(6.dp))
         Text(fetchStatus, color = Color(0xFF94A3B8), fontSize = 12.sp)
 
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(8.dp))
         LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             items(outputFiles) { fname ->
                 Text(
@@ -530,13 +642,13 @@ fun GitHubAndHybridTab() {
                     fontSize = 13.sp,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(Color(0xFF1E293B), RoundedCornerShape(6.dp))
+                        .background(Color(0xFF111827), RoundedCornerShape(6.dp))
                         .padding(10.dp)
                 )
             }
         }
 
-        HorizontalDivider(color = Color(0xFF334155))
+        HorizontalDivider(color = Color(0xFF1E293B))
         Spacer(Modifier.height(8.dp))
         Text("Hybrid Upgrade (Optional Cloud Relay)", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
         OutlinedTextField(
@@ -625,14 +737,14 @@ fun ProfileBrowserScreen(profileId: String, onClose: () -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF0F172A))
+            .background(Color(0xFF070B14))
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(Color(0xFF1E293B))
+                .background(Color(0xFF0F172A))
                 .padding(horizontal = 6.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -704,7 +816,7 @@ fun ProfileBrowserScreen(profileId: String, onClose: () -> Unit) {
         }
 
         if (isLoading) {
-            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = Color(0xFF38BDF8))
         }
         if (errorMsg != null) {
             Text(
@@ -715,82 +827,101 @@ fun ProfileBrowserScreen(profileId: String, onClose: () -> Unit) {
             )
         }
 
-        AndroidView(
-            modifier = Modifier.fillMaxSize().weight(1f),
-            factory = { ctx ->
-                WebView(ctx).apply {
-                    WebViewConfigurator.configureForMuse(this, profileId)
-                    webChromeClient = object : WebChromeClient() {
-                        override fun onShowFileChooser(
-                            webView: WebView?,
-                            filePathCallback: ValueCallback<Array<Uri>>?,
-                            fileChooserParams: FileChooserParams?
-                        ): Boolean {
-                            fileUploadCallback?.onReceiveValue(null)
-                            fileUploadCallback = filePathCallback
-                            val acceptTypes = fileChooserParams?.acceptTypes?.filter { it.isNotBlank() }?.toTypedArray()
-                            webFileChooser.launch(if (acceptTypes.isNullOrEmpty()) arrayOf("*/*") else acceptTypes)
-                            return true
-                        }
-
-                        override fun onPermissionRequest(request: PermissionRequest?) {
-                            request?.grant(request.resources)
-                        }
-
-                        override fun onConsoleMessage(cm: ConsoleMessage?): Boolean {
-                            val msg = cm?.message() ?: ""
-                            val isNoise = msg.contains("Content Security Policy", true) ||
-                                msg.contains("Permissions policy", true) ||
-                                msg.contains("accelerometer", true) ||
-                                msg.contains("Minified React error", true) ||
-                                msg.contains("pagead", true) ||
-                                msg.contains("adsctp", true) ||
-                                msg.contains("doubleclick", true) ||
-                                msg.contains("useLandingImages", true) ||
-                                msg.contains("useLandingVideo", true) ||
-                                msg.contains("landing artwork", true) ||
-                                msg.contains("landing video", true)
-                            if (cm?.messageLevel() == ConsoleMessage.MessageLevel.ERROR && !isNoise) {
-                                SwarmState.addLog(profileId, "WEB_JS", msg, isError = true)
+        Box(modifier = Modifier.fillMaxSize().weight(1f)) {
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { ctx ->
+                    WebView(ctx).apply {
+                        WebViewConfigurator.configureForMuse(this, profileId)
+                        webChromeClient = object : WebChromeClient() {
+                            override fun onShowFileChooser(
+                                webView: WebView?,
+                                filePathCallback: ValueCallback<Array<Uri>>?,
+                                fileChooserParams: FileChooserParams?
+                            ): Boolean {
+                                fileUploadCallback?.onReceiveValue(null)
+                                fileUploadCallback = filePathCallback
+                                val acceptTypes = fileChooserParams?.acceptTypes?.filter { it.isNotBlank() }?.toTypedArray()
+                                webFileChooser.launch(if (acceptTypes.isNullOrEmpty()) arrayOf("*/*") else acceptTypes)
+                                return true
                             }
-                            return true
-                        }
-                    }
-                    webViewClient = object : WebViewClient() {
-                        override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                            isLoading = true
-                            errorMsg = null
-                            if (url != null) urlInput = url
-                        }
 
-                        override fun onPageFinished(view: WebView?, url: String?) {
-                            isLoading = false
-                            if (url != null) urlInput = url
-                            CookieManager.getInstance().flush()
-                            view?.evaluateJavascript(
-                                "(function(){ return !!document.querySelector('textarea, [contenteditable=\"true\"]'); })();"
-                            ) { hasComposer ->
-                                if (hasComposer?.contains("true") == true) {
-                                    SwarmState.markLoggedIn(context, profileId, true)
+                            override fun onPermissionRequest(request: PermissionRequest?) {
+                                request?.grant(request.resources)
+                            }
+
+                            override fun onConsoleMessage(cm: ConsoleMessage?): Boolean {
+                                val msg = cm?.message() ?: ""
+                                val isNoise = msg.contains("Content Security Policy", true) ||
+                                    msg.contains("Permissions policy", true) ||
+                                    msg.contains("accelerometer", true) ||
+                                    msg.contains("Minified React error", true) ||
+                                    msg.contains("pagead", true) ||
+                                    msg.contains("adsctp", true) ||
+                                    msg.contains("doubleclick", true) ||
+                                    msg.contains("useLandingImages", true) ||
+                                    msg.contains("useLandingVideo", true) ||
+                                    msg.contains("landing artwork", true) ||
+                                    msg.contains("landing video", true)
+                                if (cm?.messageLevel() == ConsoleMessage.MessageLevel.ERROR && !isNoise) {
+                                    SwarmState.addLog(profileId, "WEB_JS", msg, isError = true)
+                                }
+                                return true
+                            }
+                        }
+                        webViewClient = object : WebViewClient() {
+                            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                                isLoading = true
+                                errorMsg = null
+                                if (url != null) urlInput = url
+                            }
+
+                            override fun onPageFinished(view: WebView?, url: String?) {
+                                isLoading = false
+                                if (url != null) urlInput = url
+                                CookieManager.getInstance().flush()
+                                view?.evaluateJavascript(
+                                    "(function(){ return !!document.querySelector('textarea, [contenteditable=\"true\"]'); })();"
+                                ) { hasComposer ->
+                                    if (hasComposer?.contains("true") == true) {
+                                        SwarmState.markLoggedIn(context, profileId, true)
+                                    }
+                                }
+                            }
+
+                            override fun onReceivedError(
+                                view: WebView?,
+                                request: WebResourceRequest?,
+                                error: WebResourceError?
+                            ) {
+                                if (request?.isForMainFrame == true) {
+                                    isLoading = false
+                                    errorMsg = error?.description?.toString()
                                 }
                             }
                         }
-
-                        override fun onReceivedError(
-                            view: WebView?,
-                            request: WebResourceRequest?,
-                            error: WebResourceError?
-                        ) {
-                            if (request?.isForMainFrame == true) {
-                                isLoading = false
-                                errorMsg = error?.description?.toString()
-                            }
-                        }
+                        webViewRef = this
+                        loadUrl(urlInput)
                     }
-                    webViewRef = this
-                    loadUrl(urlInput)
+                }
+            )
+
+            if (isLoading) {
+                Surface(
+                    color = Color(0xCC070B14),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.align(Alignment.Center)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Color(0xFF38BDF8))
+                        Spacer(Modifier.width(10.dp))
+                        Text("Hydrating $profileId session...", color = Color.White, fontSize = 13.sp)
+                    }
                 }
             }
-        )
+        }
     }
 }

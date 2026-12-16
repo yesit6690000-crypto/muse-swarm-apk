@@ -16,7 +16,7 @@ android {
         minSdk = 26
         targetSdk = 35
         versionCode = vCode
-        versionName = "7.0.$runNum"
+        versionName = "9.0.$runNum"
     }
 
     signingConfigs {
@@ -33,8 +33,13 @@ android {
             signingConfig = signingConfigs.getByName("persistent")
         }
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             signingConfig = signingConfigs.getByName("persistent")
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
         }
     }
     compileOptions {

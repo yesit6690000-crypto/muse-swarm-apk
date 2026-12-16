@@ -1,25 +1,29 @@
 package com.museswarm.app
 
 /**
- * Internal Neural Bus & API-like Protocol Router for 1+30 MuseSwarm (v7).
- * Eliminates prompt self-matching, auto-resolves clarification cards, and validates real outputs.
+ * Internal Neural Bus v9:
+ * MAIN_30B = Principal Staff Software Architect (Lead of all 30 Senior SWEs)
+ * W01..W30 = 30 Senior Software Engineers executing parallel, verified sub-tasks
  */
 object SwarmBus {
 
     fun buildPlannerPrompt(userGoal: String, readyWorkerIds: List<String>, attachmentNames: List<String>): String {
         val workerList = readyWorkerIds.joinToString(", ")
         val filesLine = if (attachmentNames.isNotEmpty()) {
-            "Attached files available to every worker: ${attachmentNames.joinToString(", ")}\n"
+            "Attached files available to every Senior SWE: ${attachmentNames.joinToString(", ")}\n"
         } else ""
 
         return """
-            [SWARM_ORCHESTRATOR_REQUEST]
-            You are MAIN_30B, the master planner for ${readyWorkerIds.size} independent Muse accounts ($workerList).
-            Split the user goal into ${readyWorkerIds.size} concrete, completely self-contained sub-tasks so each worker can finish its part without asking questions or waiting on anyone else.
+            [PRINCIPAL_ARCHITECT_ORCHESTRATION]
+            Role: You are MAIN_30B, the Principal Staff Software Architect leading ${readyWorkerIds.size} Senior Software Engineers ($workerList).
+            Split the user goal into ${readyWorkerIds.size} independent, parallel, production-grade sub-tasks—one per Senior Software Engineer.
+            CRITICAL RULES:
+            - NEVER assign one Senior SWE to wait for another Senior SWE's output.
+            - Every Senior SWE must produce complete, standalone, verified work immediately.
+            - ONLY you (MAIN_30B, Principal Architect) will review, QA, and assemble the final master deliverable.
             ${filesLine}Strict Output Format:
             For each worker ID in ($workerList), output one block starting with @@@ID and ending with @@@END (replace ID with the actual worker ID).
             Do NOT write any placeholder text or example tags.
-            Do NOT ask clarifying questions.
 
             User Goal: $userGoal
         """.trimIndent()
@@ -34,17 +38,14 @@ object SwarmBus {
         val cleanReply = assistantReply.trim()
 
         for ((idx, id) in workerIds.withIndex()) {
-            // 1. Prefer @@@W01 ... @@@END (take the LAST match to ignore any earlier text)
             val atRegex = Regex("""@@@$id\b[:\s]*(.*?)\s*@@@END""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
             val atMatch = atRegex.findAll(cleanReply).lastOrNull()?.groupValues?.getOrNull(1)?.trim()
 
-            // 2. Fallback to [TASK W01] ... [/TASK] (take LAST match)
             val tagMatch = if (atMatch.isNullOrBlank()) {
                 val tagRegex = Regex("""\[TASK\s+$id\]\s*(.*?)\s*\[/TASK\]""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
                 tagRegex.findAll(cleanReply).lastOrNull()?.groupValues?.getOrNull(1)?.trim()
             } else atMatch
 
-            // 3. Fallback to line starting with W01: (take LAST match)
             val lineMatch = if (tagMatch.isNullOrBlank()) {
                 cleanReply.lines()
                     .map { it.trim() }
@@ -69,8 +70,8 @@ object SwarmBus {
             result[id] = if (!isBad) {
                 candidate
             } else {
-                "Execute independent part ${idx + 1} of ${workerIds.size} for: \"$userGoal\". " +
-                    "Make your own best autonomous choices and deliver the complete content directly."
+                "As Senior Software Engineer $id, execute independent parallel module ${idx + 1} of ${workerIds.size} for: \"$userGoal\". " +
+                    "Deliver complete, verified, production-grade output directly."
             }
         }
         return result
@@ -85,14 +86,14 @@ object SwarmBus {
     ): String {
         return """
             [SWARM_BUS_DISPATCH :: $workerId ($workerRole)]
+            Persona: You are a Senior Software Engineer ($workerId) reporting to MAIN_30B (Principal Staff Architect).
             Master Goal: $masterGoal
-            Your Assigned Sub-Task (1 of $totalWorkers): $assignedSubTask
+            Your Assigned Module (1 of $totalWorkers): $assignedSubTask
 
-            Execution Rules:
-            - Complete your assigned sub-task directly and thoroughly right now.
-            - NEVER ask clarifying questions, NEVER present option cards, and NEVER ask for permission—choose the best option automatically and execute immediately.
-            - Do NOT wait for other workers.
-            - Put your full output, data, or file/download links directly in your reply.
+            Senior Engineering Execution Rules:
+            - Execute with Senior Software Engineer rigor, accuracy, and completeness right now.
+            - NEVER ask clarifying questions, NEVER present option cards, and NEVER wait for other engineers.
+            - Verify your own output, and include full results, code, data, or file/download links directly in your reply.
             - End your completed reply with: [DONE_$workerId]
         """.trimIndent()
     }
@@ -102,15 +103,15 @@ object SwarmBus {
         workerOutputs: Map<String, String>
     ): String {
         val sb = StringBuilder()
-        sb.appendLine("[SWARM_BUS_FINAL_SYNTHESIS]")
-        sb.appendLine("All ${workerOutputs.size} workers have completed their assigned sub-tasks and their verified outputs are attached below.")
-        sb.appendLine("IMPORTANT: Do NOT wait for any workers, do NOT ask clarifying questions, and do NOT say outputs are missing.")
-        sb.appendLine("Synthesize ALL verified worker outputs below into the complete final deliverable for the user goal: \"$userGoal\".")
+        sb.appendLine("[PRINCIPAL_ARCHITECT_FINAL_SYNTHESIS]")
+        sb.appendLine("You are MAIN_30B (Principal Staff Software Architect). All ${workerOutputs.size} Senior Software Engineers have completed their modules below.")
+        sb.appendLine("IMPORTANT: Do NOT wait for any engineers, do NOT ask clarifying questions, and do NOT say outputs are missing.")
+        sb.appendLine("Perform final QA, deduplication, and master synthesis of ALL verified Senior SWE outputs below into the final deliverable for: \"$userGoal\".")
         sb.appendLine()
         for ((id, text) in workerOutputs) {
-            sb.appendLine("[WORKER_${id}_OUTPUT]")
+            sb.appendLine("[SENIOR_SWE_${id}_OUTPUT]")
             sb.appendLine(text.take(1800))
-            sb.appendLine("[/WORKER_${id}_OUTPUT]")
+            sb.appendLine("[/SENIOR_SWE_${id}_OUTPUT]")
             sb.appendLine()
         }
         return sb.toString()

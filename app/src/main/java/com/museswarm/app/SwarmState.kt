@@ -31,6 +31,12 @@ data class AttachedItem(
     val mimeType: String
 )
 
+data class DeliverableLink(
+    val agentId: String,
+    val url: String,
+    val time: String
+)
+
 data class PipelineLogEntry(
     val time: String,
     val agentId: String,
@@ -44,12 +50,12 @@ object SwarmState {
     private const val KEY_LOGGED_IN = "logged_in_ids"
 
     private val initialProfiles: List<AgentProfile> = buildList {
-        add(AgentProfile("MAIN_30B", "Supreme Hub (30B)"))
+        add(AgentProfile("MAIN_30B", "Principal Architect (30B)"))
         for (i in 1..27) {
-            add(AgentProfile("W%02d".format(i), "Engineer #$i (1B)"))
+            add(AgentProfile("W%02d".format(i), "Senior SWE #$i (1B)"))
         }
         for (i in 28..30) {
-            add(AgentProfile("W%02d".format(i), "Reducer #$i (1B)"))
+            add(AgentProfile("W%02d".format(i), "Senior QA SWE #$i (1B)"))
         }
     }
 
@@ -59,7 +65,10 @@ object SwarmState {
     private val _isRunning = MutableStateFlow(false)
     val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
 
-    private val _activeBanner = MutableStateFlow("Tap profiles to sign in once. Only READY profiles will run.")
+    private val _freshThreadMode = MutableStateFlow(true)
+    val freshThreadMode: StateFlow<Boolean> = _freshThreadMode.asStateFlow()
+
+    private val _activeBanner = MutableStateFlow("Tap profiles to sign in once. Principal Architect + 30 Senior SWEs ready.")
     val activeBanner: StateFlow<String> = _activeBanner.asStateFlow()
 
     private val _logs = MutableStateFlow<List<PipelineLogEntry>>(emptyList())
@@ -67,6 +76,9 @@ object SwarmState {
 
     private val _attachments = MutableStateFlow<List<AttachedItem>>(emptyList())
     val attachments: StateFlow<List<AttachedItem>> = _attachments.asStateFlow()
+
+    private val _deliverableLinks = MutableStateFlow<List<DeliverableLink>>(emptyList())
+    val deliverableLinks: StateFlow<List<DeliverableLink>> = _deliverableLinks.asStateFlow()
 
     private val _hybridRelayUrl = MutableStateFlow("")
     val hybridRelayUrl: StateFlow<String> = _hybridRelayUrl.asStateFlow()
@@ -110,6 +122,20 @@ object SwarmState {
                 .filter { it.id != "MAIN_30B" && it.isLoggedIn }
                 .map { it.id }
         )
+    }
+
+    fun setFreshThreadMode(enabled: Boolean) {
+        _freshThreadMode.value = enabled
+    }
+
+    fun addDeliverableLinks(agentId: String, urls: List<String>) {
+        if (urls.isEmpty()) return
+        val ts = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
+        _deliverableLinks.update { existing ->
+            val existingUrls = existing.map { it.url }.toSet()
+            val fresh = urls.filter { it !in existingUrls }.map { DeliverableLink(agentId, it, ts) }
+            fresh + existing
+        }
     }
 
     fun setHybridRelayUrl(url: String) {
@@ -176,5 +202,33 @@ object SwarmState {
                 } else it
             }
         }
+    }
+
+    fun buildMasterMarkdownReport(): String {
+        val sb = StringBuilder()
+        sb.appendLine("# MuseSwarm v9 — Master Engineering Report")
+        sb.appendLine()
+        val main = _profiles.value.firstOrNull { it.id == "MAIN_30B" }
+        if (main != null && main.lastOutput.isNotBlank()) {
+            sb.appendLine("## Principal Architect (MAIN_30B)")
+            sb.appendLine(main.lastOutput)
+            sb.appendLine()
+        }
+        val workers = _profiles.value.filter { it.id != "MAIN_30B" && it.lastOutput.isNotBlank() }
+        if (workers.isNotEmpty()) {
+            sb.appendLine("## Senior Software Engineers (${workers.size})")
+            workers.forEach { w ->
+                sb.appendLine("### ${w.id} · ${w.role} (${w.progress}%)")
+                if (w.assignedTask.isNotBlank()) sb.appendLine("**Task:** ${w.assignedTask}")
+                sb.appendLine(w.lastOutput)
+                sb.appendLine()
+            }
+        }
+        val links = _deliverableLinks.value
+        if (links.isNotEmpty()) {
+            sb.appendLine("## Extracted Deliverable Links")
+            links.forEach { sb.appendLine("- [${it.agentId}] ${it.url}") }
+        }
+        return sb.toString()
     }
 }
