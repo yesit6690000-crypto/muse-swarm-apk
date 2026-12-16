@@ -1,4 +1,4 @@
-name: Build MuseSwarm v2 Debug APK
+name: Build MuseSwarm v3 Debug APK
 
 on:
   push:
@@ -26,8 +26,8 @@ jobs:
       - name: Assemble Debug APK
         run: gradle assembleDebug --no-daemon
 
-      - name: Upload MuseSwarm v2 APK
+      - name: Upload MuseSwarm v3 APK
         uses: actions/upload-artifact@v4
         with:
-          name: MuseSwarm-v2-APK
+          name: MuseSwarm-v3-APK
           path: app/build/outputs/apk/debug/app-debug.apk

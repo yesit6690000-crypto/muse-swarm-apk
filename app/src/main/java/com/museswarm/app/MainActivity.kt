@@ -1,31 +1,47 @@
 package com.museswarm.app
 
+import android.app.Activity
 import android.content.Intent
 import android.graphics.Bitmap
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.OpenableColumns
+import android.speech.RecognizerIntent
+import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
+import android.webkit.PermissionRequest
+import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.*
@@ -117,33 +133,109 @@ fun SwarmGridTab(onOpenProfile: (String) -> Unit) {
     val profiles by SwarmState.profiles.collectAsState()
     val isRunning by SwarmState.isRunning.collectAsState()
     val activeBanner by SwarmState.activeBanner.collectAsState()
+    val attachments by SwarmState.attachments.collectAsState()
 
     var commandText by remember { mutableStateOf("Run your task") }
     val multiProfileSupported = remember {
         WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
     }
 
+    val filePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        uris.forEach { uri ->
+            val name = queryFileName(context, uri)
+            val mime = context.contentResolver.getType(uri) ?: "application/octet-stream"
+            SwarmState.addAttachment(AttachedItem(uri, name, mime))
+        }
+    }
+
+    val imagePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetMultipleContents()
+    ) { uris ->
+        uris.forEach { uri ->
+            val name = queryFileName(context, uri)
+            val mime = context.contentResolver.getType(uri) ?: "image/jpeg"
+            SwarmState.addAttachment(AttachedItem(uri, name, mime))
+        }
+    }
+
+    val voiceLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { res ->
+        if (res.resultCode == Activity.RESULT_OK) {
+            val spoken = res.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+            if (!spoken.isNullOrBlank()) {
+                commandText = if (commandText == "Run your task" || commandText.isBlank()) {
+                    spoken
+                } else {
+                    "$commandText $spoken"
+                }
+            }
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 16.dp, vertical = 12.dp)
+            .padding(horizontal = 16.dp, vertical = 10.dp)
     ) {
-        Text("MuseSwarm v2 · 1+30 (60B)", color = Color.White, fontSize = 21.sp, fontWeight = FontWeight.Bold)
+        Text("MuseSwarm v3 · 1+30 (60B)", color = Color.White, fontSize = 21.sp, fontWeight = FontWeight.Bold)
         Text(
-            text = if (multiProfileSupported) "ProfileStore Isolation: READY" else "Update Android System WebView!",
+            text = if (multiProfileSupported) "ProfileStore + Multimodal: READY" else "Update Android System WebView!",
             color = if (multiProfileSupported) Color(0xFF34D399) else Color(0xFFF87171),
             fontSize = 12.sp
         )
 
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(8.dp))
 
         OutlinedTextField(
             value = commandText,
             onValueChange = { commandText = it },
-            label = { Text("Swarm Command") },
+            label = { Text("Muse Multimodal Command") },
             modifier = Modifier.fillMaxWidth(),
-            maxLines = 3
+            maxLines = 3,
+            trailingIcon = {
+                Row {
+                    IconButton(onClick = { filePicker.launch(arrayOf("*/*")) }) {
+                        Icon(Icons.Default.AttachFile, contentDescription = "Attach File", tint = Color(0xFF93C5FD))
+                    }
+                    IconButton(onClick = { imagePicker.launch("image/*") }) {
+                        Icon(Icons.Default.Image, contentDescription = "Attach Image", tint = Color(0xFF34D399))
+                    }
+                    IconButton(onClick = {
+                        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                            putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak your Muse Swarm task...")
+                        }
+                        try {
+                            voiceLauncher.launch(intent)
+                        } catch (_: Exception) {
+                            SwarmState.banner("Voice input unavailable on this device.")
+                        }
+                    }) {
+                        Icon(Icons.Default.Mic, contentDescription = "Voice Command", tint = Color(0xFFFBBF24))
+                    }
+                }
+            }
         )
+
+        if (attachments.isNotEmpty()) {
+            Spacer(Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                attachments.forEach { item ->
+                    InputChip(
+                        selected = true,
+                        onClick = { SwarmState.removeAttachment(item.uri) },
+                        label = { Text(item.displayName, maxLines = 1, fontSize = 11.sp) },
+                        trailingIcon = { Icon(Icons.Default.Close, contentDescription = "Remove", modifier = Modifier.size(14.dp)) }
+                    )
+                }
+            }
+        }
 
         Spacer(Modifier.height(8.dp))
 
@@ -191,7 +283,7 @@ fun SwarmGridTab(onOpenProfile: (String) -> Unit) {
 
         Spacer(Modifier.height(6.dp))
         Text(activeBanner, color = Color(0xFF94A3B8), fontSize = 12.sp)
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(8.dp))
 
         LazyVerticalGrid(
             columns = GridCells.Fixed(3),
@@ -229,12 +321,12 @@ fun LivePipelineTab() {
 
     Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
         Text("Live Pipeline Telemetry", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-        Text("Real-time execution trace across all 31 agents", color = Color(0xFF94A3B8), fontSize = 12.sp)
+        Text("Real-time trace + WebView JS console diagnostics", color = Color(0xFF94A3B8), fontSize = 12.sp)
         Spacer(Modifier.height(12.dp))
 
         if (logs.isEmpty()) {
             Text(
-                "No pipeline runs yet. Go to Swarm 1+30 tab, sign into profiles, and tap Fire W01-W27.",
+                "No pipeline runs yet. Tap any tile to open Muse, log in, or tap Fire W01-W27.",
                 color = Color(0xFF64748B),
                 fontSize = 13.sp
             )
@@ -352,6 +444,14 @@ fun GitHubAndHybridTab() {
     }
 }
 
+private fun queryFileName(context: android.content.Context, uri: Uri): String {
+    context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+        val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+        if (idx >= 0 && cursor.moveToFirst()) return cursor.getString(idx)
+    }
+    return uri.lastPathSegment ?: "attachment"
+}
+
 private suspend fun fetchGitHubOutputs(repo: String, token: String): Pair<List<String>, String> =
     withContext(Dispatchers.IO) {
         try {
@@ -364,7 +464,7 @@ private suspend fun fetchGitHubOutputs(repo: String, token: String): Pair<List<S
             }
             val code = conn.responseCode
             if (code !in 200..299) {
-                return@withContext emptyList<String>() to "GitHub returned HTTP $code (create outputs/ folder or add token)."
+                return@withContext emptyList<String>() to "GitHub returned HTTP $code."
             }
             val raw = conn.inputStream.bufferedReader().readText()
             val arr = JSONArray(raw)
@@ -394,10 +494,19 @@ private fun startSwarm(context: android.content.Context, prompt: String, ids: Ar
 
 @Composable
 fun ProfileBrowserScreen(profileId: String, onClose: () -> Unit) {
-    var currentUrl by remember { mutableStateOf("https://muse.ai") }
+    val context = LocalContext.current
+    var urlInput by remember { mutableStateOf("https://muse.ai") }
     var isLoading by remember { mutableStateOf(true) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var fileUploadCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
+
+    val webFileChooser = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        fileUploadCallback?.onReceiveValue(uris.toTypedArray())
+        fileUploadCallback = null
+    }
 
     Column(
         modifier = Modifier
@@ -410,7 +519,7 @@ fun ProfileBrowserScreen(profileId: String, onClose: () -> Unit) {
             modifier = Modifier
                 .fillMaxWidth()
                 .background(Color(0xFF1E293B))
-                .padding(horizontal = 8.dp, vertical = 6.dp),
+                .padding(horizontal = 6.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(onClick = {
@@ -419,8 +528,15 @@ fun ProfileBrowserScreen(profileId: String, onClose: () -> Unit) {
                 Icon(Icons.Default.ArrowBack, contentDescription = "Back", tint = Color.White)
             }
             Column(modifier = Modifier.weight(1f)) {
-                Text("Profile: $profileId", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                Text(currentUrl, color = Color(0xFF94A3B8), fontSize = 11.sp, maxLines = 1)
+                Text("Profile: $profileId", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                Text(urlInput, color = Color(0xFF94A3B8), fontSize = 11.sp, maxLines = 1)
+            }
+            IconButton(onClick = {
+                try {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(urlInput)))
+                } catch (_: Exception) {}
+            }) {
+                Icon(Icons.Default.OpenInBrowser, contentDescription = "Open External", tint = Color.White)
             }
             IconButton(onClick = { webViewRef?.reload() }) {
                 Icon(Icons.Default.Refresh, contentDescription = "Reload", tint = Color.White)
@@ -430,9 +546,33 @@ fun ProfileBrowserScreen(profileId: String, onClose: () -> Unit) {
                     CookieManager.getInstance().flush()
                     onClose()
                 },
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
             ) {
                 Text("Done", fontSize = 12.sp)
+            }
+        }
+
+        // Quick URL Switcher Chips
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(Color(0xFF0F172A))
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            listOf(
+                "muse.ai" to "https://muse.ai",
+                "muse.ai/login" to "https://muse.ai/login",
+                "platform.muse.ai" to "https://platform.muse.ai/login"
+            ).forEach { (label, target) ->
+                AssistChip(
+                    onClick = {
+                        urlInput = target
+                        webViewRef?.loadUrl(target)
+                    },
+                    label = { Text(label, fontSize = 11.sp) }
+                )
             }
         }
 
@@ -449,21 +589,44 @@ fun ProfileBrowserScreen(profileId: String, onClose: () -> Unit) {
         }
 
         AndroidView(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().weight(1f),
             factory = { ctx ->
                 WebView(ctx).apply {
                     WebViewConfigurator.configureForMuse(this, profileId)
-                    webChromeClient = WebChromeClient()
+                    webChromeClient = object : WebChromeClient() {
+                        override fun onShowFileChooser(
+                            webView: WebView?,
+                            filePathCallback: ValueCallback<Array<Uri>>?,
+                            fileChooserParams: FileChooserParams?
+                        ): Boolean {
+                            fileUploadCallback?.onReceiveValue(null)
+                            fileUploadCallback = filePathCallback
+                            val acceptTypes = fileChooserParams?.acceptTypes?.filter { it.isNotBlank() }?.toTypedArray()
+                            webFileChooser.launch(if (acceptTypes.isNullOrEmpty()) arrayOf("*/*") else acceptTypes)
+                            return true
+                        }
+
+                        override fun onPermissionRequest(request: PermissionRequest?) {
+                            request?.grant(request.resources)
+                        }
+
+                        override fun onConsoleMessage(cm: ConsoleMessage?): Boolean {
+                            if (cm?.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
+                                SwarmState.addLog(profileId, "WEB_JS", cm.message(), isError = true)
+                            }
+                            return true
+                        }
+                    }
                     webViewClient = object : WebViewClient() {
                         override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                             isLoading = true
                             errorMsg = null
-                            if (url != null) currentUrl = url
+                            if (url != null) urlInput = url
                         }
 
                         override fun onPageFinished(view: WebView?, url: String?) {
                             isLoading = false
-                            if (url != null) currentUrl = url
+                            if (url != null) urlInput = url
                             CookieManager.getInstance().flush()
                         }
 
@@ -479,7 +642,7 @@ fun ProfileBrowserScreen(profileId: String, onClose: () -> Unit) {
                         }
                     }
                     webViewRef = this
-                    loadUrl("https://muse.ai")
+                    loadUrl(urlInput)
                 }
             }
         )

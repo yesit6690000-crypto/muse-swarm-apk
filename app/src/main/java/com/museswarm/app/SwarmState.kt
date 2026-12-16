@@ -1,5 +1,6 @@
 package com.museswarm.app
 
+import android.net.Uri
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -17,6 +18,12 @@ data class AgentProfile(
     val role: String,
     val status: AgentStatus = AgentStatus.IDLE,
     val lastOutput: String = ""
+)
+
+data class AttachedItem(
+    val uri: Uri,
+    val displayName: String,
+    val mimeType: String
 )
 
 data class PipelineLogEntry(
@@ -44,17 +51,32 @@ object SwarmState {
     private val _isRunning = MutableStateFlow(false)
     val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
 
-    private val _activeBanner = MutableStateFlow("Ready. Tap any profile to log in once, then Fire Swarm.")
+    private val _activeBanner = MutableStateFlow("Ready. Tap any profile to log in, attach files/voice, & Fire Swarm.")
     val activeBanner: StateFlow<String> = _activeBanner.asStateFlow()
 
     private val _logs = MutableStateFlow<List<PipelineLogEntry>>(emptyList())
     val logs: StateFlow<List<PipelineLogEntry>> = _logs.asStateFlow()
+
+    private val _attachments = MutableStateFlow<List<AttachedItem>>(emptyList())
+    val attachments: StateFlow<List<AttachedItem>> = _attachments.asStateFlow()
 
     private val _hybridRelayUrl = MutableStateFlow("")
     val hybridRelayUrl: StateFlow<String> = _hybridRelayUrl.asStateFlow()
 
     fun setHybridRelayUrl(url: String) {
         _hybridRelayUrl.value = url.trim()
+    }
+
+    fun addAttachment(item: AttachedItem) {
+        _attachments.update { it + item }
+    }
+
+    fun removeAttachment(uri: Uri) {
+        _attachments.update { list -> list.filterNot { it.uri == uri } }
+    }
+
+    fun clearAttachments() {
+        _attachments.value = emptyList()
     }
 
     fun setRunning(running: Boolean) {

@@ -9,6 +9,8 @@ import android.content.Intent
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.util.Base64
+import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebView
@@ -23,6 +25,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
@@ -53,6 +56,7 @@ class SwarmForegroundService : Service() {
 
         val prompt = intent?.getStringExtra(EXTRA_PROMPT) ?: "Run your task"
         val targetIds = intent?.getStringArrayListExtra(EXTRA_IDS) ?: arrayListOf()
+        val targetUrl = intent?.getStringExtra(EXTRA_URL) ?: "https://muse.ai"
         val relayUrl = SwarmState.hybridRelayUrl.value
 
         startForeground(NOTIF_ID, buildNotification("Starting ${targetIds.size} Muse agents..."))
@@ -63,7 +67,7 @@ class SwarmForegroundService : Service() {
             if (relayUrl.isNotBlank()) {
                 runHybridCloudRelay(relayUrl, prompt, targetIds)
             } else {
-                runSequentialLocalPool(prompt, targetIds)
+                runSequentialLocalPool(prompt, targetIds, targetUrl)
             }
             releaseWakeLock()
             stopSelf()
@@ -87,7 +91,7 @@ class SwarmForegroundService : Service() {
                 }
                 val payload = JSONObject().apply {
                     put("command", prompt)
-                    put("agents", targetIds)
+                    put("agents", JSONArray(targetIds))
                 }.toString()
                 conn.outputStream.use { it.write(payload.toByteArray()) }
                 val code = conn.responseCode
@@ -109,7 +113,7 @@ class SwarmForegroundService : Service() {
         SwarmState.setRunning(false)
     }
 
-    private suspend fun runSequentialLocalPool(prompt: String, targetIds: List<String>) {
+    private suspend fun runSequentialLocalPool(prompt: String, targetIds: List<String>, targetUrl: String) {
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
             SwarmState.banner("Update Android System WebView to enable MULTI_PROFILE.")
             SwarmState.addLog("SYSTEM", "ERROR", "MULTI_PROFILE unsupported on this WebView.", isError = true)
@@ -117,13 +121,14 @@ class SwarmForegroundService : Service() {
             return
         }
 
+        val encodedAttachments = encodeAttachmentsForJs()
         SwarmState.setRunning(true)
         SwarmState.resetBatch(targetIds)
 
         for ((idx, profileId) in targetIds.withIndex()) {
             SwarmState.banner("[${idx + 1}/${targetIds.size}] Dispatching $profileId...")
             updateNotif("Dispatching $profileId (${idx + 1}/${targetIds.size})")
-            dispatchSingleProfile(profileId, prompt)
+            dispatchSingleProfile(profileId, prompt, targetUrl, encodedAttachments)
             delay(2500L)
         }
 
@@ -131,29 +136,78 @@ class SwarmForegroundService : Service() {
         SwarmState.banner("Completed dispatch for ${targetIds.size} agents. Check Live Pipeline tab.")
     }
 
-    private suspend fun dispatchSingleProfile(profileId: String, prompt: String) {
+    private suspend fun encodeAttachmentsForJs(): String = withContext(Dispatchers.IO) {
+        val items = SwarmState.attachments.value
+        if (items.isEmpty()) return@withContext "[]"
+        val arr = JSONArray()
+        for (item in items) {
+            try {
+                val bytes = contentResolver.openInputStream(item.uri)?.use { it.readBytes() } ?: continue
+                if (bytes.size > 4 * 1024 * 1024) {
+                    SwarmState.addLog("FILE", "SKIP", "${item.displayName} > 4MB skipped", isError = true)
+                    continue
+                }
+                val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+                arr.put(JSONObject().apply {
+                    put("name", item.displayName)
+                    put("mime", item.mimeType)
+                    put("b64", b64)
+                })
+            } catch (e: Exception) {
+                SwarmState.addLog("FILE", "ERR", "${item.displayName}: ${e.message}", isError = true)
+            }
+        }
+        arr.toString()
+    }
+
+    private suspend fun dispatchSingleProfile(
+        profileId: String,
+        prompt: String,
+        targetUrl: String,
+        encodedAttachmentsJson: String
+    ) {
         SwarmState.updateStatus(profileId, AgentStatus.LOADING)
-        SwarmState.addLog(profileId, "LOAD", "Opening isolated ProfileStore session...")
+        SwarmState.addLog(profileId, "LOAD", "Opening isolated ProfileStore ($targetUrl)...")
         val webView = WebView(applicationContext)
         try {
             WebViewConfigurator.configureForMuse(webView, profileId)
-            webView.webChromeClient = WebChromeClient()
+            webView.webChromeClient = object : WebChromeClient() {
+                override fun onConsoleMessage(cm: ConsoleMessage?): Boolean {
+                    if (cm?.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
+                        SwarmState.addLog(profileId, "JS_ERR", cm.message(), isError = true)
+                    }
+                    return true
+                }
+            }
 
-            val loaded = loadUrlAndWait(webView, "https://muse.ai")
+            val loaded = loadUrlAndWait(webView, targetUrl)
             if (!loaded) {
                 SwarmState.updateStatus(profileId, AgentStatus.ERROR, "Page load timeout")
-                SwarmState.addLog(profileId, "TIMEOUT", "https://muse.ai timed out after 25s", isError = true)
+                SwarmState.addLog(profileId, "TIMEOUT", "$targetUrl timed out after 25s", isError = true)
                 return
             }
 
-            // Wait for SPA hydration
             delay(4500L)
-
             SwarmState.updateStatus(profileId, AgentStatus.DISPATCHING)
-            val jsonPrompt = JSONObject.quote(prompt)
 
+            val jsonPrompt = JSONObject.quote(prompt)
             val injectScript = """
                 (function() {
+                    const files = $encodedAttachmentsJson;
+                    if (files.length > 0) {
+                        const fileInput = document.querySelector('input[type="file"]');
+                        if (fileInput) {
+                            const dt = new DataTransfer();
+                            for (const f of files) {
+                                const bin = atob(f.b64);
+                                const arr = new Uint8Array(bin.length);
+                                for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+                                dt.items.add(new File([arr], f.name, { type: f.mime }));
+                            }
+                            fileInput.files = dt.files;
+                            fileInput.dispatchEvent(new Event('change', { bubbles: true }));
+                        }
+                    }
                     const box = document.querySelector('textarea, [contenteditable="true"], input[type="text"]');
                     if (!box) return 'NO_COMPOSER::' + document.title;
                     const text = $jsonPrompt;
@@ -171,7 +225,7 @@ class SwarmForegroundService : Service() {
                         const btn = document.querySelector('button[type="submit"], button[aria-label*="Send"], button[aria-label*="send"]');
                         if (btn) btn.click();
                         else box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true }));
-                    }, 400);
+                    }, files.length > 0 ? 1200 : 400);
                     return 'SENT';
                 })();
             """.trimIndent()
@@ -180,17 +234,16 @@ class SwarmForegroundService : Service() {
 
             if (jsResult.contains("NO_COMPOSER")) {
                 SwarmState.updateStatus(profileId, AgentStatus.NEEDS_LOGIN, "Not logged in / Landing page")
-                SwarmState.addLog(profileId, "LOGIN_REQ", "Composer not found ($jsResult). Tap tile to sign in.", isError = true)
+                SwarmState.addLog(profileId, "LOGIN_REQ", "Composer missing ($jsResult). Tap tile to sign in.", isError = true)
             } else {
-                // Wait 6s for cloud job start & capture initial response text
-                delay(6000L)
+                delay(6500L)
                 val preview = evalJs(
                     webView,
                     "(function(){ const m = document.body ? document.body.innerText : ''; return m.slice(-260); })();"
                 )
                 CookieManager.getInstance().flush()
                 SwarmState.updateStatus(profileId, AgentStatus.RUNNING_IN_CLOUD, preview)
-                SwarmState.addLog(profileId, "DISPATCHED", "Prompt sent cleanly. Cloud agent active.")
+                SwarmState.addLog(profileId, "DISPATCHED", "Prompt + attachments sent. Cloud agent active.")
             }
         } catch (e: Exception) {
             SwarmState.updateStatus(profileId, AgentStatus.ERROR, e.message ?: "Error")
@@ -256,7 +309,7 @@ class SwarmForegroundService : Service() {
             Notification.Builder(this)
         }
         return builder
-            .setContentTitle("MuseSwarm v2 Active")
+            .setContentTitle("MuseSwarm v3 Active")
             .setContentText(text)
             .setSmallIcon(android.R.drawable.ic_popup_sync)
             .setOngoing(true)
@@ -279,5 +332,6 @@ class SwarmForegroundService : Service() {
         const val ACTION_STOP = "STOP_SWARM"
         const val EXTRA_PROMPT = "EXTRA_PROMPT"
         const val EXTRA_IDS = "EXTRA_IDS"
+        const val EXTRA_URL = "EXTRA_URL"
     }
 }
