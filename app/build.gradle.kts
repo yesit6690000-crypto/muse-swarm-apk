@@ -15,7 +15,7 @@ android {
         versionName = "17.0-UltraIntercom"
     }
 
-    val keystoreFile = file("museswarm-signing.jks")
+    val keystoreFile = file("museswarm-v17.jks")
     signingConfigs {
         if (keystoreFile.exists()) {
             create("persistent") {

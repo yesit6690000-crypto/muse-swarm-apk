@@ -21,7 +21,7 @@ object WebViewConfigurator {
             if (text.length > 80) {
                 FileBridge.workerPayloads[profileId] = text
                 FileBridge.workerStates[profileId] = "CAPTURED"
-                FileBridge.log("$profileId captured ${text.length} chars ($contentType)")
+                FileBridge.log("$profileId captured ${text.length} chars ($contentType) from ${url.take(40)}")
             }
         }
 

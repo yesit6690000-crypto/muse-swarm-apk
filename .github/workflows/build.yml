@@ -21,16 +21,15 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
 
-      - name: Decode persistent keystore (optional secret)
-        if: ${{ secrets.MUSESWARM_KEYSTORE_BASE64 != '' }}
+      - name: Prepare persistent keystore
+        env:
+          KS_B64: ${{ secrets.MUSESWARM_KEYSTORE_BASE64 }}
         run: |
-          echo "${{ secrets.MUSESWARM_KEYSTORE_BASE64 }}" | base64 --decode > app/museswarm-signing.jks
-
-      - name: Generate fallback keystore if missing
-        run: |
-          if [ ! -f app/museswarm-signing.jks ]; then
+          if [ -n "$KS_B64" ]; then
+            echo "$KS_B64" | base64 --decode > app/museswarm-v17.jks
+          elif [ ! -f app/museswarm-v17.jks ]; then
             keytool -genkeypair -v \
-              -keystore app/museswarm-signing.jks \
+              -keystore app/museswarm-v17.jks \
               -alias museswarm \
               -keyalg RSA -keysize 2048 -validity 10000 \
               -storepass museswarm_secret_key \
