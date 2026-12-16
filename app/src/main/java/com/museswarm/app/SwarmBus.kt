@@ -142,4 +142,17 @@ object SwarmBus {
             $bundledPayloads
         """.trimIndent()
     }
+
+    // Backwards-compatible wrapper so SwarmForegroundService always compiles cleanly
+    fun buildFinalSynthesisPrompt(
+        runId: String,
+        masterGoal: String,
+        workerOutputs: Map<String, String>,
+        attachedFileNames: List<String> = emptyList()
+    ): String {
+        val deliverables = workerOutputs.map { (id, text) ->
+            extractDeepContent(id, text, null)
+        }
+        return buildPrincipalAuditPrompt(runId, masterGoal, deliverables)
+    }
 }
