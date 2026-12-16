@@ -16,9 +16,9 @@ class SwarmForegroundService : Service() {
     override fun onCreate() {
         super.onCreate()
         FileBridge.init(applicationContext)
-        LocalIntercomServer.start()
+        LocalIntercomServer.start(applicationContext)
         acquireWakeLock()
-        startForeground(101, buildNotification("MuseSwarm v16 Intercom Active (127.0.0.1:8765)"))
+        startForeground(101, buildNotification("MuseSwarm v17 Intercom Active (127.0.0.1:8765)"))
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
@@ -46,7 +46,7 @@ class SwarmForegroundService : Service() {
             )
         }
         return Notification.Builder(this, channelId)
-            .setContentTitle("MuseSwarm v16")
+            .setContentTitle("MuseSwarm v17")
             .setContentText(text)
             .setSmallIcon(android.R.drawable.stat_notify_sync)
             .build()

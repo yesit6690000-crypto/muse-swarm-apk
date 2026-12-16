@@ -3,24 +3,30 @@ package com.museswarm.app
 import android.content.Context
 import android.net.Uri
 import android.util.Base64
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 object FileBridge {
     private lateinit var exchangeDir: File
     val pendingMainUploads = CopyOnWriteArrayList<Uri>()
     val workerPayloads = ConcurrentHashMap<String, String>()
+    val workerStates = ConcurrentHashMap<String, String>()
     val logs = CopyOnWriteArrayList<String>()
 
     fun init(context: Context) {
-        exchangeDir = File(context.filesDir, "swarm_exchange").apply { mkdirs() }
+        if (!::exchangeDir.isInitialized) {
+            exchangeDir = File(context.filesDir, "swarm_exchange").apply { mkdirs() }
+        }
     }
 
     fun log(msg: String) {
         val line = "[${System.currentTimeMillis() % 100000}] $msg"
         logs.add(0, line)
-        if (logs.size > 150) logs.removeAt(logs.lastIndex)
+        if (logs.size > 200) logs.removeAt(logs.lastIndex)
     }
 
     fun saveTextFile(fileName: String, content: String): File {
@@ -51,6 +57,18 @@ object FileBridge {
         val safeName = name.replace(Regex("[^a-zA-Z0-9._-]"), "_")
         val f = File(exchangeDir, safeName)
         return if (f.exists() && f.isFile) f else null
+    }
+
+    fun buildZipBundle(): ByteArray {
+        val baos = ByteArrayOutputStream()
+        ZipOutputStream(baos).use { zos ->
+            listFiles().forEach { f ->
+                zos.putNextEntry(ZipEntry(f.name))
+                zos.write(f.readBytes())
+                zos.closeEntry()
+            }
+        }
+        return baos.toByteArray()
     }
 
     fun queueFilesForMainUpload(files: List<File>) {

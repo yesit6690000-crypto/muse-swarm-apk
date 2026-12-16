@@ -1,5 +1,7 @@
 package com.museswarm.app
 
+import org.json.JSONArray
+import org.json.JSONObject
 import java.security.MessageDigest
 
 object SwarmBus {
@@ -95,8 +97,8 @@ object SwarmBus {
         val extractedFromMarker = markerRegex.find(domDelta)?.groupValues?.get(1)?.trim()
 
         val bestContent = when {
-            !fetchedFileText.isNullOrBlank() && fetchedFileText.length > 100 -> fetchedFileText.trim()
             !extractedFromMarker.isNullOrBlank() -> extractedFromMarker
+            !fetchedFileText.isNullOrBlank() && fetchedFileText.length > 100 -> fetchedFileText.trim()
             else -> domDelta
                 .substringAfter("End your reply with: [DONE_$workerId]", domDelta)
                 .replace("[DONE_$workerId]", "")
@@ -111,6 +113,24 @@ object SwarmBus {
             wordCount = words,
             checksum = sha256(bestContent)
         )
+    }
+
+    fun buildManifestJson(runId: String, masterGoal: String, deliverables: List<WorkerDeliverable>): String {
+        val root = JSONObject()
+        root.put("runId", runId)
+        root.put("masterGoal", masterGoal)
+        root.put("timestamp", System.currentTimeMillis())
+        val arr = JSONArray()
+        deliverables.forEach { d ->
+            arr.put(JSONObject().apply {
+                put("workerId", d.workerId)
+                put("fileName", d.fileName)
+                put("wordCount", d.wordCount)
+                put("sha256", d.checksum)
+            })
+        }
+        root.put("deliverables", arr)
+        return root.toString(2)
     }
 
     fun buildPrincipalAuditPrompt(

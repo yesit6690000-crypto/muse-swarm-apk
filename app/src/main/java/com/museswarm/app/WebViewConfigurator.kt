@@ -18,8 +18,9 @@ object WebViewConfigurator {
     class SwarmJsBridge(private val profileId: String) {
         @JavascriptInterface
         fun onPayloadCaptured(url: String, contentType: String, text: String) {
-            if (text.length > 100) {
+            if (text.length > 80) {
                 FileBridge.workerPayloads[profileId] = text
+                FileBridge.workerStates[profileId] = "CAPTURED"
                 FileBridge.log("$profileId captured ${text.length} chars ($contentType)")
             }
         }
@@ -68,8 +69,24 @@ object WebViewConfigurator {
     fun injectUltraBridge(webView: WebView) {
         val js = """
             (function() {
-              if (window.__ultraBridgeV16) return;
-              window.__ultraBridgeV16 = true;
+              if (window.__ultraBridgeV17) return;
+              window.__ultraBridgeV17 = true;
+
+              function cleanSSE(raw) {
+                if (!raw.includes('data:')) return raw;
+                let out = [];
+                for (const line of raw.split('\n')) {
+                  if (!line.startsWith('data:')) continue;
+                  const payload = line.slice(5).trim();
+                  if (!payload || payload === '[DONE]') continue;
+                  try {
+                    const j = JSON.parse(payload);
+                    const chunk = j.delta || j.text || j.content || j?.choices?.[0]?.delta?.content || j?.candidates?.[0]?.content?.parts?.[0]?.text;
+                    if (typeof chunk === 'string') out.push(chunk);
+                  } catch { out.push(payload); }
+                }
+                return out.length ? out.join('') : raw;
+              }
 
               const origFetch = window.fetch;
               window.fetch = async function(...args) {
@@ -78,13 +95,31 @@ object WebViewConfigurator {
                   const clone = res.clone();
                   const ct = (clone.headers.get('content-type') || '').toLowerCase();
                   if (ct.includes('json') || ct.includes('text') || ct.includes('event-stream') || ct.includes('markdown')) {
-                    const bodyText = await clone.text();
-                    if (bodyText && bodyText.length > 120 && window.SwarmBridge) {
-                      window.SwarmBridge.onPayloadCaptured(String(args[0] || ''), ct, bodyText.slice(0, 250000));
+                    const rawText = await clone.text();
+                    const cleaned = ct.includes('event-stream') ? cleanSSE(rawText) : rawText;
+                    if (cleaned && cleaned.length > 100 && window.SwarmBridge) {
+                      window.SwarmBridge.onPayloadCaptured(String(args[0] || ''), ct, cleaned.slice(0, 300000));
                     }
                   }
                 } catch (e) {}
                 return res;
+              };
+
+              const origOpen = XMLHttpRequest.prototype.open;
+              XMLHttpRequest.prototype.open = function(method, url) {
+                this._swarmUrl = url;
+                return origOpen.apply(this, arguments);
+              };
+              const origSend = XMLHttpRequest.prototype.send;
+              XMLHttpRequest.prototype.send = function() {
+                this.addEventListener('load', function() {
+                  try {
+                    if (typeof this.responseText === 'string' && this.responseText.length > 120 && window.SwarmBridge) {
+                      window.SwarmBridge.onPayloadCaptured(String(this._swarmUrl || ''), 'xhr', this.responseText.slice(0, 300000));
+                    }
+                  } catch (e) {}
+                });
+                return origSend.apply(this, arguments);
               };
 
               const origCreateObjectURL = URL.createObjectURL;

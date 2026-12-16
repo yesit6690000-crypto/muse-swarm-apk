@@ -27,7 +27,7 @@ object MuseWebViewPool {
                     wv.destroy()
                 }
                 wrappers.remove(eldest.key)
-                FileBridge.log("LRU evicted ${eldest.key} from RAM (session preserved in ProfileStore)")
+                FileBridge.log("LRU evicted ${eldest.key} from RAM (ProfileStore kept)")
                 return true
             }
             return false
@@ -68,15 +68,16 @@ object MuseWebViewPool {
         WebViewConfigurator.configure(wv, profileId, desktopMode)
 
         wv.webViewClient = object : WebViewClient() {
-            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                return false
-            }
+            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean = false
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
                 if (view != null) {
                     WebViewConfigurator.injectUltraBridge(view)
                     readyProfiles.add(profileId)
+                    if (FileBridge.workerStates[profileId] == null) {
+                        FileBridge.workerStates[profileId] = "READY"
+                    }
                 }
             }
         }

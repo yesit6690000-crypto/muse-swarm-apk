@@ -11,8 +11,8 @@ android {
         applicationId = "com.museswarm.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = (System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1) + 30
-        versionName = "16.0-Intercom"
+        versionCode = (System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1) + 40
+        versionName = "17.0-UltraIntercom"
     }
 
     val keystoreFile = file("museswarm-signing.jks")

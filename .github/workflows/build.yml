@@ -1,4 +1,4 @@
-name: Build MuseSwarm v16 APK
+name: Build MuseSwarm v17 APK
 
 on:
   push:
@@ -43,13 +43,20 @@ jobs:
         with:
           gradle-version: '8.7'
 
-      - name: Build Debug APK
+      - name: Build Debug & Release APKs
         run: |
-          gradle assembleDebug --no-daemon --stacktrace
+          gradle assembleDebug assembleRelease --no-daemon --stacktrace
 
-      - name: Upload Debug APK Artifact
+      - name: Upload Debug APK
         uses: actions/upload-artifact@v4
         with:
-          name: MuseSwarm-v16-Debug-APK
+          name: MuseSwarm-v17-Debug-APK
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+
+      - name: Upload Release APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: MuseSwarm-v17-Release-APK
+          path: app/build/outputs/apk/release/*.apk
+          if-no-files-found: warn
