@@ -1,20 +1,21 @@
 package com.museswarm.app
 
 /**
- * Internal Neural Bus v12:
- * - Rejects "Still sending" / prompt-echo states from being marked DONE.
- * - Attaches real downloaded/materialized files from W01..W30 directly to MAIN_30B.
+ * Internal Neural Bus v13:
+ * - Embeds a unique RunID nonce ([RUN_ID:MSxxxxx]) per dispatch so old chat history can NEVER leak into a new run.
+ * - Rejects "Still sending", "Idle", prompt-echoes, and clarification cards from being marked DONE.
+ * - Attaches real downloaded/blob-captured/materialized files from W01..W30 directly to MAIN_30B.
  */
 object SwarmBus {
 
-    fun buildPlannerPrompt(userGoal: String, readyWorkerIds: List<String>, attachmentNames: List<String>): String {
+    fun buildPlannerPrompt(userGoal: String, readyWorkerIds: List<String>, attachmentNames: List<String>, runId: String): String {
         val workerList = readyWorkerIds.joinToString(", ")
         val filesLine = if (attachmentNames.isNotEmpty()) {
             "Attached files available to every Senior SWE: ${attachmentNames.joinToString(", ")}\n"
         } else ""
 
         return """
-            [PRINCIPAL_ARCHITECT_ORCHESTRATION]
+            [PRINCIPAL_ARCHITECT_ORCHESTRATION :: RUN_ID:$runId]
             Role: You are MAIN_30B, the Principal Staff Software Architect leading ${readyWorkerIds.size} external Senior Software Engineers ($workerList).
             CRITICAL:
             - DO NOT execute this task yourself and DO NOT spawn your own internal subagents.
@@ -82,10 +83,11 @@ object SwarmBus {
         workerRole: String,
         masterGoal: String,
         assignedSubTask: String,
-        totalWorkers: Int
+        totalWorkers: Int,
+        runId: String
     ): String {
         return """
-            [SWARM_BUS_DISPATCH :: $workerId ($workerRole)]
+            [SWARM_BUS_DISPATCH :: $workerId ($workerRole) :: RUN_ID:$runId]
             Persona: You are a Senior Software Engineer ($workerId) reporting to MAIN_30B (Principal Staff Architect).
             Master Goal: $masterGoal
             Your Assigned Module (1 of $totalWorkers): $assignedSubTask
@@ -94,17 +96,18 @@ object SwarmBus {
             - Execute with Senior Software Engineer rigor, accuracy, and completeness right now.
             - NEVER ask clarifying questions, NEVER present option cards, and NEVER wait for other engineers.
             - Provide your full content/data/code directly in your response (and attach a downloadable file if applicable).
-            - End your completed reply with: [DONE_$workerId]
+            - End your completed reply with: [DONE_${workerId}_$runId]
         """.trimIndent()
     }
 
     fun buildMasterSynthesisPayload(
         userGoal: String,
         workerOutputs: Map<String, String>,
-        attachedFileNames: List<String>
+        attachedFileNames: List<String>,
+        runId: String
     ): String {
         val sb = StringBuilder()
-        sb.appendLine("[PRINCIPAL_ARCHITECT_FINAL_SYNTHESIS]")
+        sb.appendLine("[PRINCIPAL_ARCHITECT_FINAL_SYNTHESIS :: RUN_ID:$runId]")
         sb.appendLine("You are MAIN_30B (Principal Staff Software Architect).")
         sb.appendLine("REAL FILES FROM ${workerOutputs.size} EXTERNAL WORKERS ARE ATTACHED DIRECTLY TO THIS MESSAGE: ${attachedFileNames.joinToString(", ")}")
         sb.appendLine("CRITICAL RULES:")
@@ -114,7 +117,7 @@ object SwarmBus {
         sb.appendLine()
         for ((id, text) in workerOutputs) {
             sb.appendLine("[SENIOR_SWE_${id}_SUMMARY]")
-            sb.appendLine(text.take(1200))
+            sb.appendLine(text.take(1400))
             sb.appendLine("[/SENIOR_SWE_${id}_SUMMARY]")
             sb.appendLine()
         }
@@ -134,10 +137,11 @@ object SwarmBus {
 
     fun isValidWorkerOutput(text: String): Boolean {
         val t = text.trim()
-        if (t.length < 35) return false
+        if (t.length < 40) return false
         val lower = t.lowercase()
-        if (lower.endsWith("still sending") || lower.endsWith("still sending\nmessage")) return false
-        if (lower == "message" || lower == "dispatched to muse cloud.") return false
+        if (lower.contains("still sending")) return false
+        if (lower == "message" || lower == "idle" || lower == "dispatched to muse cloud.") return false
+        if (lower.startsWith("user goal:") || lower.startsWith("[swarm_bus_dispatch")) return false
         if (isClarificationQuestion(t)) return false
         return true
     }

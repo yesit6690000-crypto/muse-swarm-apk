@@ -29,5 +29,5 @@ jobs:
       - name: Upload MuseSwarm v12 APK
         uses: actions/upload-artifact@v4
         with:
-          name: MuseSwarm-v12-APK
+          name: MuseSwarm-v13-APK
           path: app/build/outputs/apk/debug/app-debug.apk

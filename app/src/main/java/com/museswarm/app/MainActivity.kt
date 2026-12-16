@@ -207,7 +207,7 @@ fun SwarmGridTab(onOpenProfile: (String) -> Unit) {
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            "MuseSwarm v12 · SharedPool + FileBridge",
+                            "MuseSwarm v13 · RunNonce + BlobSpy",
                             color = Color.White,
                             fontSize = 16.sp,
                             fontWeight = FontWeight.Bold,
