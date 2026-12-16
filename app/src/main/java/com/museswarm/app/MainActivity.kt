@@ -189,7 +189,7 @@ fun SwarmGridTab(onOpenProfile: (String) -> Unit) {
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column {
-                Text("MuseSwarm v5 · 1+30 (60B)", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                Text("MuseSwarm v6 · 1+30 (60B)", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
                 Text(
                     text = "Ready: $readyWorkersCount/30  ·  Done: $doneWorkersCount/$readyWorkersCount",
                     color = if (readyWorkersCount > 0) Color(0xFF34D399) else Color(0xFFFBBF24),
@@ -745,7 +745,11 @@ fun ProfileBrowserScreen(profileId: String, onClose: () -> Unit) {
                                 msg.contains("Minified React error", true) ||
                                 msg.contains("pagead", true) ||
                                 msg.contains("adsctp", true) ||
-                                msg.contains("doubleclick", true)
+                                msg.contains("doubleclick", true) ||
+                                msg.contains("useLandingImages", true) ||
+                                msg.contains("useLandingVideo", true) ||
+                                msg.contains("landing artwork", true) ||
+                                msg.contains("landing video", true)
                             if (cm?.messageLevel() == ConsoleMessage.MessageLevel.ERROR && !isNoise) {
                                 SwarmState.addLog(profileId, "WEB_JS", msg, isError = true)
                             }
