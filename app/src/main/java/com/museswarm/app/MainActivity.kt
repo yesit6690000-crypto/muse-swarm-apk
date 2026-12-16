@@ -149,9 +149,11 @@ fun SwarmGridTab(onOpenProfile: (String) -> Unit) {
     val readyWorkers = profiles.filter { it.id != "MAIN_30B" && it.isLoggedIn }
     val readyWorkersCount = readyWorkers.size
     val doneWorkersCount = readyWorkers.count { it.status == AgentStatus.DONE || it.status == AgentStatus.COLLECTED }
-    val activeProgressList = profiles.filter { it.isLoggedIn && it.progress > 0 }
-    val overallPct = if (activeProgressList.isNotEmpty()) {
-        (activeProgressList.sumOf { it.progress } / activeProgressList.size).coerceIn(0, 100)
+    val readyAll = profiles.filter { it.isLoggedIn }
+    val anyStarted = readyAll.any { it.progress > 0 }
+    val overallPct = if (anyStarted && readyAll.isNotEmpty()) {
+        val avg = readyAll.sumOf { it.progress } / readyAll.size
+        if (readyAll.all { it.progress == 100 }) 100 else avg.coerceIn(1, 99)
     } else 0
 
     val filePicker = rememberLauncherForActivityResult(
@@ -204,7 +206,7 @@ fun SwarmGridTab(onOpenProfile: (String) -> Unit) {
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column {
-                        Text("MuseSwarm v9 · 1+30 Senior SWEs", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                        Text("MuseSwarm v11 · WarmPool Hybrid", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                         Text(
                             text = "Ready: $readyWorkersCount/30  ·  Done: $doneWorkersCount/$readyWorkersCount  ·  Files: ${links.size}",
                             color = if (readyWorkersCount > 0) Color(0xFF34D399) else Color(0xFFFBBF24),

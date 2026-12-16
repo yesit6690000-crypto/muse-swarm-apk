@@ -1,9 +1,9 @@
 package com.museswarm.app
 
 /**
- * Internal Neural Bus v9:
- * MAIN_30B = Principal Staff Software Architect (Lead of all 30 Senior SWEs)
- * W01..W30 = 30 Senior Software Engineers executing parallel, verified sub-tasks
+ * Internal Neural Bus v10 (Real File Bridge):
+ * - Forbids MAIN_30B from spawning internal subagents during planning or synthesis.
+ * - Attaches real downloaded/materialized files from W01..W30 directly into MAIN_30B's <input type="file">.
  */
 object SwarmBus {
 
@@ -15,12 +15,12 @@ object SwarmBus {
 
         return """
             [PRINCIPAL_ARCHITECT_ORCHESTRATION]
-            Role: You are MAIN_30B, the Principal Staff Software Architect leading ${readyWorkerIds.size} Senior Software Engineers ($workerList).
-            Split the user goal into ${readyWorkerIds.size} independent, parallel, production-grade sub-tasks—one per Senior Software Engineer.
-            CRITICAL RULES:
-            - NEVER assign one Senior SWE to wait for another Senior SWE's output.
-            - Every Senior SWE must produce complete, standalone, verified work immediately.
-            - ONLY you (MAIN_30B, Principal Architect) will review, QA, and assemble the final master deliverable.
+            Role: You are MAIN_30B, the Principal Staff Software Architect leading ${readyWorkerIds.size} external Senior Software Engineers ($workerList).
+            CRITICAL:
+            - DO NOT execute this task yourself and DO NOT spawn your own internal subagents.
+            - ONLY split the user goal into ${readyWorkerIds.size} independent, parallel sub-tasks—one per external Senior SWE ($workerList).
+            - NEVER assign one worker to wait for another worker's output.
+            - ONLY you (MAIN_30B) will assemble the final deliverable once their real files are attached back to you.
             ${filesLine}Strict Output Format:
             For each worker ID in ($workerList), output one block starting with @@@ID and ending with @@@END (replace ID with the actual worker ID).
             Do NOT write any placeholder text or example tags.
@@ -71,7 +71,7 @@ object SwarmBus {
                 candidate
             } else {
                 "As Senior Software Engineer $id, execute independent parallel module ${idx + 1} of ${workerIds.size} for: \"$userGoal\". " +
-                    "Deliver complete, verified, production-grade output directly."
+                    "Deliver complete, verified, production-grade content or downloadable file directly."
             }
         }
         return result
@@ -93,25 +93,29 @@ object SwarmBus {
             Senior Engineering Execution Rules:
             - Execute with Senior Software Engineer rigor, accuracy, and completeness right now.
             - NEVER ask clarifying questions, NEVER present option cards, and NEVER wait for other engineers.
-            - Verify your own output, and include full results, code, data, or file/download links directly in your reply.
+            - Provide your full content/data/code directly in your response (and attach a downloadable file if applicable).
             - End your completed reply with: [DONE_$workerId]
         """.trimIndent()
     }
 
     fun buildMasterSynthesisPayload(
         userGoal: String,
-        workerOutputs: Map<String, String>
+        workerOutputs: Map<String, String>,
+        attachedFileNames: List<String>
     ): String {
         val sb = StringBuilder()
         sb.appendLine("[PRINCIPAL_ARCHITECT_FINAL_SYNTHESIS]")
-        sb.appendLine("You are MAIN_30B (Principal Staff Software Architect). All ${workerOutputs.size} Senior Software Engineers have completed their modules below.")
-        sb.appendLine("IMPORTANT: Do NOT wait for any engineers, do NOT ask clarifying questions, and do NOT say outputs are missing.")
-        sb.appendLine("Perform final QA, deduplication, and master synthesis of ALL verified Senior SWE outputs below into the final deliverable for: \"$userGoal\".")
+        sb.appendLine("You are MAIN_30B (Principal Staff Software Architect).")
+        sb.appendLine("REAL FILES FROM ${workerOutputs.size} EXTERNAL WORKERS ARE ATTACHED DIRECTLY TO THIS MESSAGE: ${attachedFileNames.joinToString(", ")}")
+        sb.appendLine("CRITICAL RULES:")
+        sb.appendLine("- DO NOT spawn your own internal subagents to redo their work.")
+        sb.appendLine("- Use the attached worker files directly in your workspace right now.")
+        sb.appendLine("- Synthesize and assemble ALL attached worker files + outputs below into the final finished deliverable for: \"$userGoal\".")
         sb.appendLine()
         for ((id, text) in workerOutputs) {
-            sb.appendLine("[SENIOR_SWE_${id}_OUTPUT]")
-            sb.appendLine(text.take(1800))
-            sb.appendLine("[/SENIOR_SWE_${id}_OUTPUT]")
+            sb.appendLine("[SENIOR_SWE_${id}_SUMMARY]")
+            sb.appendLine(text.take(1200))
+            sb.appendLine("[/SENIOR_SWE_${id}_SUMMARY]")
             sb.appendLine()
         }
         return sb.toString()

@@ -1,4 +1,4 @@
-name: Build MuseSwarm v9 Persistent-Signed APK
+name: Build MuseSwarm v11 WarmPool + Hybrid APK
 
 on:
   push:
@@ -26,8 +26,8 @@ jobs:
       - name: Assemble Debug APK (Persistent Keystore)
         run: gradle assembleDebug -PVERSION_CODE=$((10 + ${{ github.run_number }})) -PRUN_NUM=${{ github.run_number }} --no-daemon
 
-      - name: Upload MuseSwarm v9 APK
+      - name: Upload MuseSwarm v11 APK
         uses: actions/upload-artifact@v4
         with:
-          name: MuseSwarm-v9-APK
+          name: MuseSwarm-v11-APK
           path: app/build/outputs/apk/debug/app-debug.apk
